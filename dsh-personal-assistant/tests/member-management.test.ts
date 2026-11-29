@@ -236,3 +236,53 @@ test('本机专家的平台凭据：只留标识、换应用必须重填、四�
   assert.equal(noCapability.status, 409)
   assert.match(String((noCapability.body as { message: string }).message), /勾选/u)
 })
+
+
+test('成员保存接受单次任务超时（0-120 分钟），超范围拒绝', async t => {
+  const store = new TeamStore(':memory:')
+  const service = new MemberManagement({ directory: store.directory, runtime: { busy: () => false } as unknown as MemberRuntime, memories: {} as never,
+    enabled: () => true, setMode: async () => {}, defaultModel: () => null, changed: () => {} })
+  const runtime = new CompanionTaskRuntime(store, new ApprovalService(store, { ttlMs: 60000, runtimeEpoch: 'test' }), { epoch: 'test' })
+  runtime.attachMemberManagement(service)
+  t.after(async () => { await runtime.dispose(); store.close() })
+
+  const created = await runtime.request('POST', '/companion/v1/members', { ...draft, taskTimeoutMinutes: 45 }, 'owner')
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  const id = (created.body as { createdAssistantId: string }).createdAssistantId
+  assert.equal(store.directory.get(id)?.taskTimeoutMinutes, 45)
+
+  const updated = await runtime.request('POST', `/companion/v1/members/${id}/update`,
+    { ...draft, taskTimeoutMinutes: 30, expectedRevision: store.directory.get(id)!.revision }, 'owner')
+  assert.equal(updated.status, 200, JSON.stringify(updated.body))
+  assert.equal(store.directory.get(id)?.taskTimeoutMinutes, 30)
+
+  const tooLong = await runtime.request('POST', `/companion/v1/members/${id}/update`,
+    { ...draft, taskTimeoutMinutes: 121, expectedRevision: store.directory.get(id)!.revision }, 'owner')
+  assert.equal(tooLong.status, 422)
+})
+
+
+test('总助理记忆可直接新增、修改、删除', async t => {
+  const store = new TeamStore(':memory:')
+  const db = new DatabaseSync(':memory:')
+  const memory = new MemoryStore(db)
+  const service = new MemberManagement({ directory: store.directory, runtime: { busy: () => false } as unknown as MemberRuntime, memories: {} as never,
+    ownerMemories: memory, enabled: () => true, setMode: async () => {}, defaultModel: () => null, changed: () => {} })
+  const runtime = new CompanionTaskRuntime(store, new ApprovalService(store, { ttlMs: 60000, runtimeEpoch: 'test' }), { epoch: 'test' })
+  runtime.attachMemberManagement(service)
+  t.after(async () => { await runtime.dispose(); store.close(); db.close() })
+
+  const created = await runtime.request('POST', '/companion/v1/owner/memories', { kind: 'user_preference', topic: '日报格式', text: '日报先写结论' }, 'owner')
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  const records = (created.body as { records: Array<{ id: string; topic: string; text: string }> }).records
+  const row = records.find(item => item.topic === '日报格式')
+  assert.ok(row)
+
+  const updated = await runtime.request('POST', '/companion/v1/owner/memories', { id: row.id, kind: 'user_preference', topic: '日报格式', text: '日报先写结论，再写过程' }, 'owner')
+  assert.equal(updated.status, 200, JSON.stringify(updated.body))
+  assert.ok((updated.body as { records: Array<{ id: string; text: string }> }).records.some(item => item.text.includes('再写过程')))
+
+  const deleted = await runtime.request('POST', `/companion/v1/owner/memories/${row.id}/delete`, {}, 'owner')
+  assert.equal(deleted.status, 200)
+  assert.equal((deleted.body as { records: Array<{ id: string }> }).records.some(item => item.id === row.id), false)
+})

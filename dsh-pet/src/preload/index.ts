@@ -4,6 +4,7 @@ import type { SettingsPage } from '../renderer/types.js'
 import type { Box } from '../renderer/stage-layout.js'
 import type { VoiceApiInput, VoiceApiKind, VoiceApiResult } from '../voice-api-types.js'
 import type { AssistantSettingsResult, AssistantSettingsSection } from '../assistant-settings-types.js'
+import type { OwnerMemoriesResult } from '../main/assistant-settings.js'
 import type { AssistantMailAnalysesResult, AssistantMailInput, AssistantMailResult } from '../main/assistant-mail.js'
 import type { MemberAction, MemberCommandInputs, MemberDraft, MemberResult, MemoryRecord } from '../member-types.js'
 import type { RolePresetResult } from '../role-preset-types.js'
@@ -97,6 +98,12 @@ contextBridge.exposeInMainWorld('petApi', {
   timelineState: (from?: number, to?: number) => ipcRenderer.invoke('assistant-timeline-state', from, to) as Promise<{ ok: boolean; items?: Array<{ id: string; start: number; end: number; action: string; outcome: string; project: string | null; status: string }>; message?: string }>,
   /* 技能：列表 / 晋升 / 回滚 / 退役。只影响该助理自己的注入内容。 */
   skillsState: () => ipcRenderer.invoke('assistant-skills-state') as Promise<{ ok: boolean; skills?: Array<{ id: string; assistantId: string; assistantName: string; name: string; body: string; version: number; status: string; createdAt: number }>; pending?: Array<{ assistantId: string; assistantName: string; shape: string; count: number }>; unverified?: Array<{ assistantId: string; assistantName: string; shape: string; count: number }>; message?: string }>,
+  /* 总助理记忆：列表 / 新增或修改 / 删除（只读写全局范围）。 */
+  ownerMemoriesState: () => ipcRenderer.invoke('assistant-owner-memories-state') as Promise<OwnerMemoriesResult>,
+  ownerMemoriesSave: (input: { id?: string; kind: string; topic: string; text: string; visibility?: 'private' }) =>
+    ipcRenderer.invoke('assistant-owner-memories-save', input) as Promise<OwnerMemoriesResult>,
+  ownerMemoriesDelete: (id: string, reason?: string) =>
+    ipcRenderer.invoke('assistant-owner-memories-delete', id, reason) as Promise<OwnerMemoriesResult>,
   skillsUpdate: (action: 'promote' | 'rollback' | 'retire', id: string, version?: number) =>
     ipcRenderer.invoke('assistant-skills-update', action, id, version) as Promise<{ ok: boolean; skills?: Array<{ id: string; assistantId: string; assistantName: string; name: string; body: string; version: number; status: string; createdAt: number }>; message?: string }>,
   /* 统一产物列表（最近产出过的文件）；只读。 */

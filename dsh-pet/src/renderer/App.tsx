@@ -206,6 +206,104 @@ function GlossarySettings({ showToast }: { showToast: (text: string) => void }) 
 }
 
 /**
+ * 总助理记忆：可以直接新增、修改、删除的全局记忆。
+ *
+ * 与「共享记忆范围」分开：那边控制"哪些已确认记忆可以给成员看"，
+ * 这里才是总助理自己记住的事；项目/会话记忆仍由对话自动产生。
+ */
+const OWNER_MEMORY_KINDS: Array<[string, string]> = [
+  ['user_preference', '用户偏好'], ['project_fact', '项目事实'], ['task_breakpoint', '任务断点'],
+  ['team_experience', '团队经验'], ['role_expression', '表达设定'], ['ephemeral_chat', '临时对话'],
+]
+interface OwnerMemoryRow {
+  id: string; kind: string; topic: string; text: string; status: string
+  sensitivity: string; revision: number; updatedAt: number; expiresAt: number | null; shared: boolean
+}
+function OwnerMemoriesSettings({ showToast }: { showToast: (text: string) => void }) {
+  const [rows, setRows] = useState<OwnerMemoryRow[] | null>(null)
+  const [problem, setProblem] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState<string | 'new' | null>(null)
+  const [kind, setKind] = useState('user_preference')
+  const [topic, setTopic] = useState('')
+  const [body, setBody] = useState('')
+  const [privateOnly, setPrivateOnly] = useState(false)
+
+  const load = useCallback(async (): Promise<void> => {
+    try {
+      const result = await window.petApi.ownerMemoriesState()
+      if (result.ok) { setRows(result.records ?? []); setProblem('') }
+      else setProblem(result.message ?? '记忆暂时读不到')
+    } catch { setProblem('记忆暂时读不到，请稍后刷新') }
+  }, [])
+  useEffect(() => { void load() }, [load])
+
+  const open = (row?: OwnerMemoryRow): void => {
+    setEditing(row?.id ?? 'new')
+    setKind(row?.kind ?? 'user_preference')
+    setTopic(row?.topic ?? '')
+    setBody(row?.text ?? '')
+    setPrivateOnly(row?.sensitivity === 'sensitive')
+    setProblem('')
+  }
+  const close = (): void => { setEditing(null); setProblem('') }
+  const save = async (): Promise<void> => {
+    if (topic.trim() === '' || body.trim() === '') { setProblem('主题和内容都要填。'); return }
+    setBusy(true); setProblem('')
+    try {
+      const result = await window.petApi.ownerMemoriesSave({
+        ...(editing !== null && editing !== 'new' ? { id: editing } : {}),
+        kind, topic: topic.trim(), text: body.trim(), ...(privateOnly ? { visibility: 'private' as const } : {}),
+      })
+      if (!result.ok) { setProblem(result.message ?? '没有保存成功'); return }
+      setRows(result.records ?? [])
+      showToast(editing === 'new' ? '记忆已新增' : '记忆已修改')
+      setEditing(null)
+    } catch { setProblem('没有保存成功，请稍后重试') } finally { setBusy(false) }
+  }
+  const remove = async (row: OwnerMemoryRow): Promise<void> => {
+    setBusy(true); setProblem('')
+    try {
+      const result = await window.petApi.ownerMemoriesDelete(row.id)
+      if (!result.ok) { setProblem(result.message ?? '没有删除成功'); return }
+      setRows(result.records ?? [])
+      showToast('记忆已删除')
+    } catch { setProblem('没有删除成功，请稍后重试') } finally { setBusy(false) }
+  }
+
+  return <section className="management-section" aria-label="总助理记忆">
+    <h3>总助理记忆</h3>
+    <p className="management-hint">总助理自己记住的事，直接改这里。保存后对之后的对话生效；项目/会话范围内的记忆仍由对话自动产生。</p>
+    {problem !== '' && <p className="assistant-settings-error" role="alert">{problem}</p>}
+    {rows === null && <p className="management-hint">正在读取记忆…</p>}
+    {rows !== null && rows.length === 0 && <p className="management-hint">还没有记忆。新增一条，或在对话里说“记住……”。</p>}
+    <div className="management-voice">
+      <button type="button" className="management-button primary" disabled={busy || editing !== null} onClick={() => open()}>新增记忆…</button>
+      <button type="button" className="management-button" disabled={busy} onClick={() => void load()}>刷新</button>
+    </div>
+    {editing !== null && <div className="management-section" aria-label="编辑记忆">
+      <label>类型 <select value={kind} disabled={busy} onChange={event => setKind(event.target.value)}>
+        {OWNER_MEMORY_KINDS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <label>主题 <input value={topic} disabled={busy} maxLength={200} placeholder="例如：日报格式" onChange={event => setTopic(event.target.value)} /></label>
+      <label>内容 <textarea value={body} disabled={busy} maxLength={4000} rows={4} placeholder="要总助理记住的具体事实或偏好" onChange={event => setBody(event.target.value)} /></label>
+      <label><input type="checkbox" checked={privateOnly} disabled={busy} onChange={event => setPrivateOnly(event.target.checked)} /> 只对总助理自己可见（不共享给成员）</label>
+      <div className="management-voice">
+        <button type="button" className="management-button primary" disabled={busy || topic.trim() === '' || body.trim() === ''} onClick={() => void save()}>保存记忆</button>
+        <button type="button" className="management-button" disabled={busy} onClick={close}>取消</button>
+      </div>
+    </div>}
+    {!!rows?.length && <ul className="management-checklist">{rows.map(row => <li key={row.id}>
+      <strong>{row.topic || '未命名'}</strong>
+      <span>{OWNER_MEMORY_KINDS.find(([value]) => value === row.kind)?.[1] ?? row.kind} · {row.status === 'confirmed' ? '已确认' : row.status === 'candidate' ? '候选' : row.status === 'conflicting' ? '冲突' : '已过期'}{row.sensitivity === 'sensitive' ? ' · 私密' : ''}{row.shared ? ' · 共享中' : ''}</span>
+      <span className="management-hint">{row.text}</span>
+      <button type="button" className="management-button" disabled={busy} onClick={() => open(row)}>修改</button>
+      <button type="button" className="management-button" disabled={busy} onClick={() => void remove(row)}>删除</button>
+    </li>)}</ul>}
+  </section>
+}
+
+/**
  * 最近产物：助理给你做出过哪些文件。
  *
  * 这一页回答的是"上次那个文件在哪"。**不显示内容摘要**：它是指针不是记忆，
@@ -3004,6 +3102,7 @@ export default function App() {
               </section>}
               {settingsPage === 'general' && <EnvironmentCheck showToast={showToast} />}
               {settingsPage === 'learning' && <>
+                <OwnerMemoriesSettings showToast={showToast} />
                 <SkillsSettings showToast={showToast} />
                 <GlossarySettings showToast={showToast} />
                 <ArtifactsSettings />

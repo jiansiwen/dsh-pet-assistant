@@ -98,9 +98,9 @@ class Driver {
   chunk(chunk: StreamChunk): void {
     this.frame({ type: 'chunk', attemptId: this.currentAttempt, revision: this.revision, index: this.index++, time: Date.now(), chunk })
   }
-  finish(value?: TokenUsage, failure = false): void {
+  finish(value?: TokenUsage, failure = false, code = 'UNKNOWN'): void {
     if (value) this.chunk({ type: 'usage', usage: value })
-    this.chunk({ type: 'finish', reason: failure ? { kind: 'error', failure: { message: '测试失败', code: 'UNKNOWN' } } : { kind: 'stop' } })
+    this.chunk({ type: 'finish', reason: failure ? { kind: 'error', failure: { message: '测试失败', code } } : { kind: 'stop' } })
     this.endAttempt()
   }
   endAttempt(): void {
@@ -1055,4 +1055,100 @@ test('定时走成员配置的工作区，派活走真实发起者，普通会�
   live = false
   await assert.rejects(h.runtime.chatRun(member.assistantId, '不要跑到其他目录', undefined, undefined, 'schedule'), /工作区已不可用/u)
   assert.equal(h.runtime.busy(member.assistantId), false)
+})
+
+test('操作电脑免审批时提示一步执行与截图看验证码；成员能把办成的做法沉淀成自己的技能，密码不进技能', async t => {
+  const h = await fixture(t)
+  const saved: Array<{ id: string; plan: { name: string; body: string } }> = []
+  Object.assign(h.options, {
+    computer: () => () => {},
+    computerFullControl: () => true,
+    skills: { renderFor: () => '', save: (id: string, plan: { name: string; body: string }) => {
+      saved.push({ id, plan }); return { name: plan.name, version: saved.length, status: 'active' }
+    } },
+  })
+  const member = h.store.directory.create(draft('会议室预订员', { capabilities: ['computer'] }))
+  const { driver, activation } = await h.start(member.assistantId)
+  const prompt = await driver.prompt()
+  assert.match(prompt, /电脑操作与截图」免审批/)
+  assert.match(prompt, /personal_assistant_computer_screenshot/)
+  assert.match(prompt, /personal_assistant_computer_act/)
+  assert.match(prompt, /companion_member_save_skill/)
+  const text = (result: { content: Array<{ type: string; text?: string }> }) => JSON.parse(result.content.find(block => block.type === 'text')?.text ?? 'null')
+  const leaked = await driver.tool('companion_member_save_skill', { name: 'OA会议室预订', body: '登录页账号已自动填好，密码：abc12345，验证码截图后输入' })
+  assert.equal(text(leaked).ok, false)
+  assert.equal(saved.length, 0, '含密码的技能不保存')
+  const kept = await driver.tool('companion_member_save_skill', { name: 'OA会议室预订',
+    body: '入口 http://10.75.24.8/login/Login.jsp；账号密码由 Firefox 已保存凭据自动填充；截图验证码后输入并点登录；会议 → 会议室使用情况里选空闲会议室。' })
+  assert.equal(kept.isError, false)
+  assert.equal(text(kept).ok, true)
+  assert.deepEqual(saved.map(item => item.id), [member.assistantId])
+  await complete(driver); await activation.dispose()
+})
+
+test('未打开操作电脑免审批时，成员提示词说明逐次审批流程', async t => {
+  const h = await fixture(t)
+  Object.assign(h.options, {
+    computer: () => () => {},
+    computerFullControl: () => false,
+    skills: { renderFor: () => '', save: () => { throw new Error('不应保存') } },
+  })
+  const member = h.store.directory.create(draft('电脑成员', { capabilities: ['computer'] }))
+  const { driver, activation } = await h.start(member.assistantId)
+  const prompt = await driver.prompt()
+  assert.match(prompt, /操作电脑（逐次审批）/)
+  await complete(driver); await activation.dispose()
+})
+
+test('图片预算超限的失败不记未知用量，账本保持干净', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('图片预算成员'))
+  const { driver, activation } = await h.start(member.assistantId)
+  await driver.preStep()
+  await driver.request()
+  driver.startAttempt()
+  driver.finish(undefined, true, 'IMAGE_OFFLOAD_REQUIRED')
+  driver.end('error')
+  const result = await activation.result
+  assert.equal(result.stopReason, 'error')
+  const quota = h.store.directory.quota(member.assistantId)
+  assert.equal(quota.unknown, false, '请求没发出去，不能记成未知用量')
+  assert.equal(h.store.directory.hasInFlight(member.assistantId), false, '预留已经删除')
+  assert.equal(quota.dailyUsed, 0)
+  await activation.dispose()
+})
+
+test('真实请求失败仍记未知用量，避免把可能计费的请求当成零消耗', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('真实失败成员'))
+  const { driver, activation } = await h.start(member.assistantId)
+  await driver.preStep()
+  await driver.request()
+  driver.startAttempt()
+  driver.finish(undefined, true, 'UNKNOWN')
+  driver.end('error')
+  await activation.result
+  assert.equal(h.store.directory.quota(member.assistantId).unknown, true)
+  await activation.dispose()
+})
+
+test('不限量成员即使存在未知用量也不阻断继续请求', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('不限量成员', { dailyTokenLimit: 0, totalTokenLimit: 0 }))
+  h.store.directory.beginUsage(member.assistantId, 'req-unknown')
+  h.store.directory.finishUsage('req-unknown', null)
+  const quota = h.store.directory.quota(member.assistantId)
+  assert.equal(quota.unknown, true)
+  assert.equal(quota.blocked, false, '日/总都是 0（不限量）时未知用量不影响准入')
+  h.store.directory.checkAvailable(member.assistantId)
+})
+
+test('成员可以单独配置任务超时（分钟），越界拒绝', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('超时成员', { taskTimeoutMinutes: 45 }))
+  assert.equal(h.store.directory.get(member.assistantId)?.taskTimeoutMinutes, 45, '保存后读回')
+  const updated = h.store.directory.update(member.assistantId, member.revision, draft('超时成员', { taskTimeoutMinutes: 30 }))
+  assert.equal(updated.taskTimeoutMinutes, 30, '修改后生效')
+  assert.throws(() => h.store.directory.create(draft('越界成员', { taskTimeoutMinutes: 121 })), /任务超时/)
+  assert.throws(() => h.store.directory.create(draft('负数成员', { taskTimeoutMinutes: -1 })), /任务超时/)
 })

@@ -8,7 +8,7 @@ const target = { windowId: '123', pid: 1234, processPath: 'C:\\Apps\\editor.exe'
   className: 'EditorWindow', title: '当前文件', left: 10, top: 20, width: 800, height: 600 }
 const control = { runtimeId: [1, 2, 3], name: '正文', type: 'Edit', className: 'Editor', left: 30, top: 40, width: 300, height: 200, isPassword: false }
 
-function fixture() {
+function fixture(managed = false) {
   const approvals = new AssistantApprovalService({ epoch: 'test-epoch', ttlMs: 120_000 })
   const tools = new Map<string, { execute(args: unknown, exec: unknown): Promise<string> }>()
   const calls: Array<Record<string, any>> = []
@@ -24,10 +24,11 @@ function fixture() {
   }
   const bridge = { submitAssistant: (submission: any) => approvals.submit(submission), invalidateAssistantApprovals: (subject: string) => approvals.invalidateAll(subject),
     desktopBinding: (agent: { id?: string }) => agent?.id === 'desktop-session' ? binding : null }
+  const desktopSession = managed ? { binding: 'binding-1', isCurrent: () => binding === 'binding-1' } : undefined
   const dispose = registerComputerTools({ tools: { register(def: any) { tools.set(def.name, def); return () => tools.delete(def.name) } } },
-    { scriptDir: 'C:\\fixture', shotDir: 'C:\\fixture', approvalMode: () => 'auto', bridge: bridge as never, log: () => {}, run })
+    { scriptDir: 'C:\\fixture', shotDir: 'C:\\fixture', approvalMode: () => 'auto', bridge: bridge as never, log: () => {}, run, desktopSession })
   const signal = new AbortController()
-  const exec = { agent: { id: 'desktop-session' }, signal: signal.signal }
+  const exec = { agent: { id: managed ? 'member-child-1' : 'desktop-session' }, signal: signal.signal }
   const call = async (name: string, args: unknown, context: unknown = exec) => JSON.parse(await tools.get(`personal_assistant_computer_${name}`)!.execute(args, context))
   const approve = (id: string) => approvals.decide(id, 'approve', 'test-epoch', approvals.approvalCapabilityToken)
   return { tools, calls, approvals, signal, exec, call, approve, dispose, rebind: () => { binding = 'binding-2' }, failAction: (error: Error) => { actionError = error } }
@@ -52,6 +53,19 @@ test('观察须先批准固定窗口，不能跨会话领取；自动模式也�
     assert.equal((await f.call('look', {}, { agent: { id: 'channel-abc-1' }, signal: f.signal.signal })).ok, false)
     const brokenAgent = Object.defineProperty({ id: 'desktop-session' }, 'session', { get() { throw new Error('宿主上下文不可用') } })
     assert.equal((await f.call('look', {}, { agent: brokenAgent, signal: f.signal.signal })).ok, false)
+  } finally { f.dispose() }
+})
+
+test('受管成员可使用派单时锁定的桌面绑定，重绑或跨成员仍失效', async () => {
+  const f = fixture(true)
+  try {
+    const pending = await f.call('look', {})
+    assert.equal(pending.pending, true)
+    assert.equal((await f.approve(pending.proposalId)).ok, true)
+    assert.equal((await f.call('look', { targetId: pending.targetId }, { agent: { id: 'member-child-2' }, signal: f.signal.signal })).ok, false)
+    assert.equal((await f.call('look', { targetId: pending.targetId })).ok, true)
+    f.rebind()
+    assert.equal((await f.call('look', {})).ok, false)
   } finally { f.dispose() }
 })
 

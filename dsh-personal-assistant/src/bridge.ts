@@ -668,6 +668,10 @@ export class SessionBridge {
     return this.agent !== null
   }
 
+  get isDisposed(): boolean {
+    return this.closed
+  }
+
   /** 电脑授权只跟随当前真实桌面绑定；会话重绑后旧令牌立即失效。 */
   desktopBinding(agent: unknown): string | null {
     return !this.closed && this.agent !== null && agent === this.agent && this.mirror.isActive() ? this.mirror.bindingId : null
@@ -976,11 +980,22 @@ export class SessionBridge {
     this.notifyApprovalSnapshot()
   }
 
-  submitAssistant(submission: AssistantSubmission): AssistantProposal {
+  submitAssistant(submission: AssistantSubmission, options: { quiet?: boolean } = {}): AssistantProposal {
     if (!this.assistantApprovals) throw new Error('助理可信审批未装配')
     const proposal = this.assistantApprovals.submit(submission)
-    this.notifyApprovalSnapshot()
+    if (!options.quiet) this.notifyApprovalSnapshot()
     return proposal
+  }
+
+  /**
+   * 这个主题会不会被设置页的免审批开关立即代签。
+   *
+   * 调用方据此决定提交时要不要推"待批"快照：会被立即代签的提案如果先推一次，
+   * 桌宠就会为它弹出审批窗口并抢走前台，紧接着又被自动批准关掉 ——
+   * 电脑操作因此总报"前台窗口已变化"。
+   */
+  willAutoApprove(subject: string): boolean {
+    return !!this.assistantApprovals && this.approvalSwitches?.autoSubject(subject) === true
   }
 
   invalidateAssistantApprovals(subject?: string): void {
@@ -1037,8 +1052,9 @@ export class SessionBridge {
    * 提交助理可信审批；用户已在设置页为这类操作打开免审批开关时，由本机开关代为签发并立即执行。
    * 签发者是用户自己打开的开关，不是模型：模型仍然拿不到审批凭据，只能走这一个入口。
    */
-  async submitAssistantAuto(submission: AssistantSubmission): Promise<{ proposal: AssistantProposal; auto?: Record<string, unknown> & { ok: boolean } }> {
-    const proposal = this.submitAssistant(submission)
+  async submitAssistantAuto(submission: AssistantSubmission, options: { quiet?: boolean } = {}): Promise<{ proposal: AssistantProposal; auto?: Record<string, unknown> & { ok: boolean } }> {
+    // 只有确定会被立即代签时才静默提交；开关关着仍照常推送，让本人在审批窗口里看到。
+    const proposal = this.submitAssistant(submission, { quiet: options.quiet === true && this.willAutoApprove(submission.subject) })
     const auto = await this.autoApproveAssistant(proposal.proposalId, submission.subject)
     return auto ? { proposal, auto } : { proposal }
   }
@@ -1048,7 +1064,10 @@ export class SessionBridge {
     const service = this.assistantApprovals
     if (!service || this.approvalSwitches?.autoSubject(subject) !== true) return null
     try {
-      return await service.decide(proposalId, 'approve', this.epoch, service.approvalCapabilityToken)
+      const result = await service.decide(proposalId, 'approve', this.epoch, service.approvalCapabilityToken)
+      // 与用户在审批窗口里点批准同口径通知桌宠：已经自动处理掉的提案，桌宠那张卡片要跟着撤下。
+      this.push({ type: 'proposal/decided', payload: { proposalId, kind: 'assistant', ...result } })
+      return result
     } finally { this.notifyApprovalSnapshot() }
   }
 

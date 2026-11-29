@@ -19,6 +19,13 @@ export type ArtifactsResult =
   | { ok: false; message: string }
 /** 技能读写通道。 */
 export const ASSISTANT_SKILLS_CHANNELS = { state: 'assistant-skills-state', update: 'assistant-skills-update' } as const
+/** 总助理记忆：列表 + 新增/修改 + 删除（只读写全局范围）。 */
+export const ASSISTANT_OWNER_MEMORIES_CHANNELS = { state: 'assistant-owner-memories-state', save: 'assistant-owner-memories-save', remove: 'assistant-owner-memories-delete' } as const
+export interface OwnerMemoryRow {
+  id: string; kind: string; topic: string; text: string; scope: string; status: string
+  sensitivity: string; revision: number; updatedAt: number; expiresAt: number | null; shared: boolean
+}
+export type OwnerMemoriesResult = { ok: true; records: OwnerMemoryRow[] } | { ok: false; error: string; message: string }
 /** 技能证据的确认/撤回通道：作用于"还没形成技能"的样本，没有技能编号可用。 */
 export const ASSISTANT_SKILL_EVIDENCE_CHANNEL = 'assistant-skills-evidence'
 /** 工作时间线（只读）。 */
@@ -265,6 +272,53 @@ export function registerAssistantSettings(options: Options): () => void {
       }).filter(item => item.shape !== '') }
     } catch { return { ok: false, message: '技能回执不完整，请刷新核对。' } }
   }
+  /*
+   * 总助理记忆：列表 + 新增/修改 + 删除。
+   *
+   * 只读写全局范围：项目/会话记忆由对话自动产生，不在编辑器里手工制造。
+   */
+  const ownerMemoriesCall = async (event: IpcMainInvokeEvent, body?: Record<string, unknown>, removeId?: string): Promise<OwnerMemoriesResult> => {
+    let result: { status: number; body: unknown }
+    try {
+      result = removeId !== undefined
+        ? await options.request('POST', `/companion/v1/owner/memories/${encodeURIComponent(removeId)}/delete`, body ?? {}, 'owner')
+        : body === undefined
+          ? await options.request('GET', '/companion/v1/owner/memories', undefined, 'owner')
+          : await options.request('POST', '/companion/v1/owner/memories', body, 'owner')
+    } catch {
+      return { ok: false, error: 'unavailable', message: '连接中断，记忆暂时读不到；请确认助理已连接后刷新。' }
+    }
+    if (!allowed(event)) return { ok: false, error: 'denied', message: '请求不是来自当前舞台的本地入口，未执行。' }
+    if (result.status === 400 || result.status === 422) return { ok: false, error: 'invalid_input', message: '记忆没有保存：请检查类型、主题和正文；正文不能为空、不超过 4000 字。' }
+    if (result.status < 200 || result.status >= 300) return { ok: false, error: 'unavailable', message: '记忆服务暂时不可用，请刷新核对。' }
+    try {
+      const payload = record(result.body)
+      const rows = Array.isArray(payload.records) ? payload.records : []
+      return { ok: true, records: rows.map(item => {
+        const row = record(item)
+        return {
+          id: String(row.id ?? ''), kind: String(row.kind ?? ''), topic: String(row.topic ?? ''),
+          text: String(row.text ?? ''), scope: String(row.scope ?? 'global'), status: String(row.status ?? ''),
+          sensitivity: String(row.sensitivity ?? 'normal'), revision: Number(row.revision ?? 0),
+          updatedAt: Number(row.updatedAt ?? 0),
+          expiresAt: row.expiresAt === null || row.expiresAt === undefined ? null : Number(row.expiresAt),
+          shared: row.shared === true,
+        }
+      }).filter(item => item.id !== '') }
+    } catch { return { ok: false, error: 'invalid_response', message: '记忆回执不完整，请刷新核对。' } }
+  }
+  ipcMain.handle(ASSISTANT_OWNER_MEMORIES_CHANNELS.state, async event => allowed(event)
+    ? ownerMemoriesCall(event) : { ok: false, error: 'denied', message: '请求不是来自当前舞台的本地入口，未执行。' })
+  ipcMain.handle(ASSISTANT_OWNER_MEMORIES_CHANNELS.save, async (event, input: unknown) => {
+    if (!allowed(event)) return { ok: false, error: 'denied', message: '请求不是来自当前舞台的本地入口，未执行。' }
+    try { return await ownerMemoriesCall(event, record(input)) } catch { return { ok: false, error: 'invalid_input', message: '记忆字段无效，请核对后重试。' } }
+  })
+  ipcMain.handle(ASSISTANT_OWNER_MEMORIES_CHANNELS.remove, async (event, id: unknown, reason: unknown) => {
+    if (!allowed(event)) return { ok: false, error: 'denied', message: '请求不是来自当前舞台的本地入口，未执行。' }
+    if (typeof id !== 'string' || !id.trim()) return { ok: false, error: 'invalid_input', message: '缺少要删除的记忆编号。' }
+    const input = typeof reason === 'string' && reason.trim() ? { reason: reason.trim().slice(0, 200) } : {}
+    return await ownerMemoriesCall(event, input, id.trim())
+  })
   ipcMain.handle(ASSISTANT_SKILLS_CHANNELS.state, async event => allowed(event) ? skillsCall(event) : { ok: false, message: '请求不是来自当前舞台的本地入口，未执行。' })
   /*
    * 技能证据：本人确认 / 撤回。

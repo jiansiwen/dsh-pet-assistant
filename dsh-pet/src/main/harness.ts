@@ -166,6 +166,8 @@ const APPROVAL_TIMEOUT_MS = 10_000
 const ASSISTANT_APPROVAL_TIMEOUT_MS = 180_000
 /** 新建会话要等宿主建 agent，比读快照慢得多；恢复失败再新建也在这一次请求里。 */
 const SESSION_START_TIMEOUT_MS = 30_000
+/** 聊天等待上限：只在完全没有增量时兜底；工具调用/思考/正文任一增量都会重置它。 */
+const CHAT_TIMEOUT_MS = 30 * 60_000
 /** 长轮询服务端 25s 超时返回，客户端要留足余量，否则会先于服务端断开。 */
 const LONG_POLL_TIMEOUT_MS = 30_000
 /** 定向取消要等插件取证（团队任务最多等 5s 的运行结束与释放），客户端留足余量。 */
@@ -203,7 +205,7 @@ export class BridgeClient {
   private info: BridgeInfo | null = null
   private seq = 0
   private stopped = false
-  private pending = new Map<string, { resolve: (reply: ChatReply) => void; onDelta?: (text: string) => void }>()
+  private pending = new Map<string, { resolve: (reply: ChatReply) => void; onDelta?: (text: string) => void; reset?: () => void }>()
   /**
    * 宠物经 /chat 发起、后台还没推回 reply 的请求。与 pending 分开：静音或本地停止等待只解除 pending，
    * 后台可能仍在跑，「停止生成」靠这份记账才能按请求 id 定向取消它们。
@@ -266,7 +268,14 @@ export class BridgeClient {
     const controller = new AbortController()
     const abortSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
     const id = `pet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    const replyPromise = new Promise<ChatReply>(resolve => this.pending.set(id, { resolve, onDelta }))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    /** 收到该请求的任一增量就重置等待上限：工具跑几分钟不等于"没响应"。 */
+    const arm = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS)
+    }
+    const replyPromise = new Promise<ChatReply>(resolve => this.pending.set(id, { resolve, onDelta, reset: arm }))
+    arm()
     const onAbort = (): void => {
       this.pending.get(id)?.resolve(interrupted())
       /*
@@ -277,7 +286,6 @@ export class BridgeClient {
       if (options.cancelOnAbort === true) void this.cancelChat(id).catch(() => undefined)
     }
     abortSignal.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => controller.abort(), 320_000)
     this.outstanding.set(id, { assistantId, startedAt: Date.now() })
     while (this.outstanding.size > OUTSTANDING_LIMIT) this.outstanding.delete(this.outstanding.keys().next().value as string)
     try {
@@ -303,7 +311,7 @@ export class BridgeClient {
       if (abortSignal.aborted) return interrupted()
       return { ok: false, error: `桥接请求失败：${error instanceof Error ? error.message : String(error)}` }
     } finally {
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
       abortSignal.removeEventListener('abort', onAbort)
       this.pending.delete(id)
     }
@@ -1033,6 +1041,8 @@ export class BridgeClient {
           })
           this.pending.delete(event.id)
         } else if (event.type === 'delta' && typeof event.text === 'string') {
+          // 工具调用/思考/正文任一增量都说明后台还在跑：重置该请求的等待上限。
+          if (typeof event.id === 'string') this.pending.get(event.id)?.reset?.()
           // 会话流水广播给界面：网页侧的轮次没有 requestId，不能按 id 路由，
           // 而宠物要和 DSH 会话完全绑定 —— 那边的输入、思考、工具调用、正文都得按顺序显示。
           this.callbacks?.onChatDelta?.(event)

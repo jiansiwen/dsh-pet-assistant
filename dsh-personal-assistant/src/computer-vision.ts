@@ -22,19 +22,21 @@ export interface VisionServices extends VisionRoute {
   maxDimension: number
 }
 
-export function visionServices(exec: unknown): VisionServices | null {
+export function visionServices(exec: unknown, options: { allowDelegated?: boolean } = {}): VisionServices | null {
   try {
-    const agent = object(object(exec)?.agent), options = object(agent?.options), ctx = object(agent?.ctx)
+    const agent = object(object(exec)?.agent), agentOptions = object(agent?.options), ctx = object(agent?.ctx)
     const session = object(agent?.session), header = object(session?.header)
-    // 此独立请求不进入成员/渠道的额度账本；只接受可核验的顶层主会话，不能靠自报身份放行子代理。
-    if (!session || !header || typeof agent?.id !== 'string' || session.id !== agent.id || header.id !== agent.id
-      || header.parentSession != null || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0
-      || /^(?:member|channel)-/i.test(agent.id)) return null
+    if (!session || !header || typeof agent?.id !== 'string' || session.id !== agent.id || header.id !== agent.id) return null
+    // 此独立请求不进入成员/渠道的额度账本；默认只接受可核验的顶层主会话，不能靠自报身份放行子代理。
+    // allowDelegated 只由"本人已打开电脑操作免审批"的完全操作模式传入：那时成员看屏幕是本人授予的能力。
+    if (!options.allowDelegated && (header.parentSession != null || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0
+      || /^(?:member|channel)-/i.test(agent.id))) return null
+    if (/^channel-/i.test(agent.id)) return null
     if (!ctx || typeof ctx.get !== 'function' || typeof ctx.on !== 'function'
-      || typeof options?.provider !== 'string' || !options.provider.trim() || typeof options.model !== 'string' || !options.model.trim()
-      || options.provider.length > 256 || options.model.length > 256
-      || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(options.provider + options.model)) return null
-    if (options.maxTokens !== undefined && !positive(options.maxTokens)) return null
+      || typeof agentOptions?.provider !== 'string' || !agentOptions.provider.trim() || typeof agentOptions.model !== 'string' || !agentOptions.model.trim()
+      || agentOptions.provider.length > 256 || agentOptions.model.length > 256
+      || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(agentOptions.provider + agentOptions.model)) return null
+    if (agentOptions.maxTokens !== undefined && !positive(agentOptions.maxTokens)) return null
     const get = ctx.get as (name: string) => unknown
     const llm = object(get.call(ctx, 'llm')), attachments = object(get.call(ctx, 'attachments'))
     const limits = object(attachments?.imageLimits)
@@ -42,8 +44,8 @@ export function visionServices(exec: unknown): VisionServices | null {
       || !positive(limits.maxImageBytes) || !positive(limits.maxMessageImageBytes) || !positive(limits.maxImagePixels)
       || !positive(limits.maxImageDimension) || !positive(limits.maxImagesPerMessage)
       || !Array.isArray(limits.mediaTypes) || !limits.mediaTypes.includes('image/png')) return null
-    return { provider: options.provider, model: options.model, ctx, llm, attachments,
-      maxTokens: Math.min(VISION_MAX_TOKENS, typeof options.maxTokens === 'number' ? options.maxTokens : VISION_MAX_TOKENS),
+    return { provider: agentOptions.provider, model: agentOptions.model, ctx, llm, attachments,
+      maxTokens: Math.min(VISION_MAX_TOKENS, typeof agentOptions.maxTokens === 'number' ? agentOptions.maxTokens : VISION_MAX_TOKENS),
       maxBytes: Math.min(MAX_IMAGE_BYTES, limits.maxImageBytes, limits.maxMessageImageBytes),
       maxPixels: Math.min(MAX_PIXELS, limits.maxImagePixels), maxDimension: Math.min(MAX_DIMENSION, limits.maxImageDimension) }
   } catch { return null }

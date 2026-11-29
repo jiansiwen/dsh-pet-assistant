@@ -634,6 +634,12 @@ export interface PetApi extends MemberApi, RolePresetApi {
   skillsState(): Promise<{ ok: boolean; skills?: Array<{ id: string; assistantId: string; assistantName: string; name: string; body: string; version: number; status: string; createdAt: number }>; pending?: Array<{ assistantId: string; assistantName: string; shape: string; count: number }>; unverified?: Array<{ assistantId: string; assistantName: string; shape: string; count: number }>; message?: string }>
   /** 技能操作：晋升为生效 / 回滚到指定版本 / 退役。回滚必须带 version。 */
   skillsUpdate(action: 'promote' | 'rollback' | 'retire', id: string, version?: number): Promise<{ ok: boolean; skills?: Array<{ id: string; assistantId: string; assistantName: string; name: string; body: string; version: number; status: string; createdAt: number }>; message?: string }>
+  /** 总助理记忆：读取全部（含候选/私密/冲突）。 */
+  ownerMemoriesState(): Promise<{ ok: boolean; records?: Array<{ id: string; kind: string; topic: string; text: string; scope: string; status: string; sensitivity: string; revision: number; updatedAt: number; expiresAt: number | null; shared: boolean }>; error?: string; message?: string }>
+  /** 总助理记忆：新增或修改（带 id 时替换旧条）。 */
+  ownerMemoriesSave(input: { id?: string; kind: string; topic: string; text: string; visibility?: 'private' }): Promise<{ ok: boolean; records?: Array<{ id: string; kind: string; topic: string; text: string; scope: string; status: string; sensitivity: string; revision: number; updatedAt: number; expiresAt: number | null; shared: boolean }>; error?: string; message?: string }>
+  /** 总助理记忆：删除一条。 */
+  ownerMemoriesDelete(id: string, reason?: string): Promise<{ ok: boolean; records?: Array<{ id: string; kind: string; topic: string; text: string; scope: string; status: string; sensitivity: string; revision: number; updatedAt: number; expiresAt: number | null; shared: boolean }>; error?: string; message?: string }>
   /** 最近产出过的文件；state='missing' 表示文件已经不在了，界面上要如实标出来。 */
   artifactsState(): Promise<{ ok: boolean; artifacts?: Array<{ path: string; label: string; kind: string; state: 'ok' | 'missing'; createdAt: number }>; message?: string }>
   /** 专属词库：读取列表（行话 → 它指的是什么）。 */

@@ -317,7 +317,7 @@ test('默认配置不设累计预算：未指定预算的任务直接启动；�
   const defaults = Config({} as never)
   assert.equal(defaults.defaultBudgetTokens, 0, '用户 2026-10-17 选择不设累计预算')
   // 仍然生效的只有单次输出上限（宿主沿用父会话）、墙钟超时与并发上限。
-  assert.equal(defaults.taskTimeoutMs, 600_000)
+  assert.equal(defaults.taskTimeoutMs, 1_200_000, '默认 20 分钟：GUI/网页任务 10 分钟容易做到一半被取消')
   assert.equal(defaults.maxConcurrentInference, 2)
   assert.equal(defaults.maxConcurrentSideEffect, 1)
   const f = fixture(t, { defaultBudgetTokens: defaults.defaultBudgetTokens })

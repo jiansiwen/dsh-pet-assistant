@@ -1246,18 +1246,29 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
       shared: () => memberMemories.shared(),
       propose: (id: string, input: { kind: never; topic: string; text: string; sourceRefs?: string[] }) => memberMemories.propose(id, input),
     },
-    skills: { renderFor: (id: string) => skills.renderFor(id) },
+    skills: {
+      renderFor: (id: string) => skills.renderFor(id),
+      // 成员自己沉淀的技能：按「技能自动生效」设置直接生效或停在候选，界面标"待查验"。
+      save: (id: string, plan: { name: string; body: string }) => {
+        const active = config.skillsAutoActivate || approvalSwitches.enabled('memberMemory')
+        const saved = skills.save(id, plan, active ? 'active' : 'candidate', Date.now(), 'auto-selfreport')
+        log(`[skills] 成员 ${id} 沉淀技能「${saved.name}」v${saved.version} ${saved.status}`)
+        return { name: saved.name, version: saved.version, status: saved.status }
+      },
+    },
+    computerFullControl: () => approvalSwitches.enabled('computerUse'),
     /*
      * 底座能力「操作电脑」：给成员 ctx 注册一套**该次运行私有**的电脑工具。
      *
-     * 关键取舍：成员的电脑动作**永远走 manual 审批**，不跟随全局 approvalMode。
-     * 全局 auto 是本人对自己（主会话）的信任，不等于"允许子助理替你点鼠标"。
-     * 想减少确认次数，应当用带范围/次数/期限的常驻授权，而不是把这一行改成 auto。
+     * 每一步是否需要本人点头由设置页「电脑操作与截图」免审批开关决定：
+     * 关着时逐次审批（look → 批准 → apply）；打开时进入完全操作模式（一步执行、自动切前台、可截图看图），
+     * 每一步仍在审批服务里留痕。全局 approvalMode 不影响成员。
      */
-    computer: (memberCtx: unknown) => registerComputerTools(memberCtx as never, {
+    computer: (memberCtx: unknown, desktopSession?: { binding: string; isCurrent(): boolean; desktopOrigin?: boolean }) => registerComputerTools(memberCtx as never, {
       scriptDir: path.join(pluginDir, 'assets'), shotDir: path.join(home, 'personal-assistant', 'screenshots'),
-      approvalMode: () => 'manual', bridge, log,
+      approvalMode: () => 'manual', bridge, log, desktopSession,
       attachComputerExecutor: fn => companionRuntime.attachComputerExecutor(fn),
+      fullControl: () => approvalSwitches.enabled('computerUse'),
     }),
     /*
      * 成员自报"做完了"记**未核实**样本。自动形成开启时，自报样本攒够也会总结成技能
@@ -1430,6 +1441,7 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     scriptDir: path.join(pluginDir, 'assets'), shotDir: path.join(home, 'personal-assistant', 'screenshots'),
     approvalMode: () => config.approvalMode, bridge, log,
     attachComputerExecutor: fn => companionRuntime.attachComputerExecutor(fn),
+    fullControl: () => approvalSwitches.enabled('computerUse'),
   }))
   surface.add('mail-tools', () => registerMailTools(ctx as never, { home, bridge, store: teamStore, epoch: bridge.epoch, log }))
   // 渠道层只做连接、身份、去重、串行和会话映射；对话与工具仍走宿主同一个 agent。
@@ -1789,6 +1801,7 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
   }
   const memberManagement = new MemberManagement({
     directory: teamStore.directory, runtime: memberRuntime, memories: memberMemories,
+    ownerMemories: memories,
     cwd: () => memberCwd(),
     /*
      * 记忆共享开关的数据面：只列**已确认的全局记忆**。

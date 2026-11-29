@@ -185,7 +185,9 @@ export default function MemberManagement({ feed }: { feed: Feed }) {
           <Usage label="总用量" used={member.quota.totalUsed} reserved={member.quota.totalReserved} limit={member.quota.totalTokenLimit} />
           <p className="management-hint">阈值 {member.quota.thresholdPercent}% · 计量日 {member.quota.day} · 额度版本 {member.quota.revision}</p>
           <p className="management-hint">软限额：按已用量加在途预留停线，单次请求仍可能超出上限；不是计费硬封顶。</p>
-          {(member.quota.unknown || (member.quota.blocked && member.profile.enabled)) && <p className="team-blocked">{member.quota.unknown ? '用量未知，请核对后处理申请。' : '已到额度停线，需处理申请。'}</p>}
+          {(member.quota.blocked && member.profile.enabled) && <p className="team-blocked">已到额度停线，需处理申请。</p>}
+          {member.quota.unknown && (member.quota.dailyTokenLimit > 0 || member.quota.totalTokenLimit > 0) && <p className="team-blocked">用量未知，请核对后处理申请。</p>}
+          {member.quota.unknown && member.quota.dailyTokenLimit === 0 && member.quota.totalTokenLimit === 0 && <p className="management-hint">上次请求在发出前失败（账本没有未知计费）；不限量，不影响继续使用。</p>}
           {/* 会话 id 是"小会说过什么"的唯一入口：它建在总助理当前工作目录下，能在会话列表里找到。 */}
           <p className="member-session">主工作会话：{member.profile.sessionId || '尚未创建；首次使用时自动新建'}</p>
           {member.profile.kind === 'expert' && <p className="management-hint">定时工作区：{member.profile.scheduleWorkspaceId

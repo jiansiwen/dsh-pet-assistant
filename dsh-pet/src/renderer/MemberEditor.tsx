@@ -25,8 +25,8 @@ const SKINS: Array<[string, string]> = [['panda', '熊猫'], ['boy-glasses', '�
 const DEFAULT_PLATFORM_ENDPOINT = 'https://aiagent.lakala.com/api/agentChat/v1'
 const limitLabel = (limit: number): string => limit === 0 ? '不限' : limit.toLocaleString('zh-CN')
 
-type DraftForm = Omit<MemberDraft, 'maxTokens' | 'dailyTokenLimit' | 'totalTokenLimit' | 'thresholdPercent' | 'kind' | 'binding' | 'reportMode' | 'apiKey'> & {
-  maxTokens: string; dailyTokenLimit: string; totalTokenLimit: string; thresholdPercent: string
+type DraftForm = Omit<MemberDraft, 'maxTokens' | 'dailyTokenLimit' | 'totalTokenLimit' | 'thresholdPercent' | 'taskTimeoutMinutes' | 'kind' | 'binding' | 'reportMode' | 'apiKey'> & {
+  maxTokens: string; dailyTokenLimit: string; totalTokenLimit: string; thresholdPercent: string; taskTimeoutMinutes: string
   kind: MemberKind; reportMode: SubAssistantReportMode
   endpoint: string; platformModel: string; agentId: string; secretId: string
   appId: string; appSecretId: string; appSecret: string; signEndpoint: string; signUserId: string
@@ -39,7 +39,7 @@ const COMPARE_FIELDS: ReadonlyArray<readonly [keyof DraftForm, string]> = [
   ['command', '工具命令'], ['argsText', '工具参数'],
   ['permissionMode', '权限'], ['skinId', '形象'], ['enabled', '启用状态'], ['capabilities', '能力'],
   ['provider', '模型服务商'], ['model', '模型'], ['maxTokens', '单次最大输出量'], ['dailyTokenLimit', '日额度'],
-  ['totalTokenLimit', '总额度'], ['thresholdPercent', '申请阈值'], ['timezone', '时区'],
+  ['totalTokenLimit', '总额度'], ['thresholdPercent', '申请阈值'], ['timezone', '时区'], ['taskTimeoutMinutes', '任务超时（分钟）'],
 ]
 function displayDraftValue(key: keyof DraftForm, value: DraftForm[keyof DraftForm]): string {
   if (key === 'permissionMode' && typeof value === 'string') return MEMBER_PERMISSION_LABELS[value as MemberPermissionMode]?.title ?? value
@@ -67,6 +67,7 @@ function initialForm(member: MemberView | null): DraftForm {
     enabled: p?.enabled ?? true, provider: p?.provider ?? '', model: p?.model ?? '', maxTokens: String(p?.maxTokens ?? 16384),
     capabilities: [...(p?.capabilities ?? [])], allowedTools: [], dailyTokenLimit: String(p?.dailyTokenLimit ?? 0),
     totalTokenLimit: String(p?.totalTokenLimit ?? 0), thresholdPercent: String(p?.thresholdPercent ?? 80),
+    taskTimeoutMinutes: String(p?.taskTimeoutMinutes ?? 0),
     timezone: p?.timezone ?? localTimezone(), scheduleWorkspaceId: p?.scheduleWorkspaceId,
     kind: p?.kind ?? 'expert',
     // 端点给公司默认值：新建平台智能体时只剩智能体 ID 与密钥要填；改回本机成员时该字段不参与校验。
@@ -82,7 +83,7 @@ function initialForm(member: MemberView | null): DraftForm {
   }
 }
 function fromDraft(draft: MemberDraft): DraftForm {
-  const { kind, reportMode, binding, platformAuth, apiKey, ...rest } = draft
+  const { kind, reportMode, binding, platformAuth, apiKey, taskTimeoutMinutes, ...rest } = draft
   const bound = binding ?? null
   const auth = platformAuth ?? null
   return { ...rest, kind: kind ?? 'expert', reportMode: reportMode ?? 'chief',
@@ -96,7 +97,8 @@ function fromDraft(draft: MemberDraft): DraftForm {
     command: bound?.kind === 'local-cli' ? bound.command : '', argsText: bound?.kind === 'local-cli' ? bound.args.join(' ') : '',
     apiKey: '',
     capabilities: [...draft.capabilities], allowedTools: [], maxTokens: String(draft.maxTokens),
-    dailyTokenLimit: String(draft.dailyTokenLimit), totalTokenLimit: String(draft.totalTokenLimit), thresholdPercent: String(draft.thresholdPercent) }
+    dailyTokenLimit: String(draft.dailyTokenLimit), totalTokenLimit: String(draft.totalTokenLimit), thresholdPercent: String(draft.thresholdPercent),
+    taskTimeoutMinutes: String(taskTimeoutMinutes ?? 0) }
 }
 function safeInteger(value: string, fallback: number, min = 0): number {
   const n = Number(value)
@@ -146,16 +148,17 @@ function formDraft(form: DraftForm, member: MemberView | null): MemberDraft {
     dailyTokenLimit: safeInteger(rest.dailyTokenLimit, member?.profile.dailyTokenLimit ?? 0),
     totalTokenLimit: safeInteger(rest.totalTokenLimit, member?.profile.totalTokenLimit ?? 0),
     thresholdPercent: safeInteger(rest.thresholdPercent, member?.profile.thresholdPercent ?? 80, 1),
+    taskTimeoutMinutes: safeInteger(rest.taskTimeoutMinutes, member?.profile.taskTimeoutMinutes ?? 0, 0),
     timezone: rest.timezone.trim() || localTimezone(), allowedTools: [],
     kind: rest.kind, reportMode: rest.reportMode, binding: bindingOf(form), platformAuth: platformAuthOf(form),
     ...(rest.kind !== 'expert' ? { scheduleWorkspaceId: null } : {}),
   }
 }
 function validDraft(form: DraftForm): boolean {
-  const numbers = ['maxTokens', 'dailyTokenLimit', 'totalTokenLimit', 'thresholdPercent'] as const
+  const numbers = ['maxTokens', 'dailyTokenLimit', 'totalTokenLimit', 'thresholdPercent', 'taskTimeoutMinutes'] as const
   if (numbers.some(key => !form[key].trim() || !Number.isSafeInteger(Number(form[key]))
     || Number(form[key]) < (key === 'maxTokens' || key === 'thresholdPercent' ? 1 : 0))) return false
-  if (Number(form.maxTokens) > 131072 || Number(form.thresholdPercent) > 100 || !form.displayName.trim()
+  if (Number(form.maxTokens) > 131072 || Number(form.thresholdPercent) > 100 || Number(form.taskTimeoutMinutes) > 120 || !form.displayName.trim()
     || !!form.model.trim() !== !!form.provider.trim() || !form.timezone.trim()) return false
   if (!validBinding(form)) return false
   if (form.appSecret.trim() && !form.appId.trim()) return false
@@ -677,6 +680,9 @@ export function MemberEditorPanel({ member, latest, workspaces, pending, onSave,
           <input type="number" required min={1} max={100} step={1} value={form.thresholdPercent} disabled={busy} onChange={event => set('thresholdPercent', event.target.value)} /></label>
         <label className="editor-field"><span>日计量时区</span>
           <input required maxLength={128} value={form.timezone} disabled={busy} onChange={event => set('timezone', event.target.value)} /></label>
+        <label className="editor-field"><span>单次任务超时（分钟）</span>
+          <input type="number" required min={0} max={120} step={1} value={form.taskTimeoutMinutes} disabled={busy} onChange={event => set('taskTimeoutMinutes', event.target.value)} />
+          <small>0＝跟随默认（20 分钟）；可填 1–120。</small></label>
       </div>
       <p className="editor-hint">服务商和模型同时留空＝跟随主默认；0 额度＝不限。软限额：按模型返回的用量加在途预留停线，单次请求仍可能超出上限，不是计费硬封顶；阈值只产生申请，不自动加额。</p>
     </details>

@@ -160,7 +160,7 @@ export const Config: Schema<Config> = Schema.object({
   teamProvider: Schema.string().default('spawn'),
   maxConcurrentInference: Schema.number().default(2),
   maxConcurrentSideEffect: Schema.number().default(1),
-  taskTimeoutMs: Schema.number().default(600000),
+  taskTimeoutMs: Schema.number().default(1_200_000),
   // 0 = 用户选择无累计预算（费用不封顶）；非零值的任务会因宿主没有累计硬上限而如实拒启。
   defaultBudgetTokens: Schema.number().default(0),
   approvalTtlMs: Schema.number().default(300000),
@@ -174,5 +174,5 @@ export const Config: Schema<Config> = Schema.object({
   subAssistantIdleTtlMs: Schema.number().default(480000),
   maxSubAssistantSessions: Schema.number().default(8),
   maxDispatchDepth: Schema.number().default(2),
-  subAssistantTimeoutMs: Schema.number().default(600000),
+  subAssistantTimeoutMs: Schema.number().default(1_200_000),
 })

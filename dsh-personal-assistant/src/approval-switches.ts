@@ -16,7 +16,7 @@ export const APPROVAL_SWITCHES = [
   { key: 'memoryWrite', title: '长期偏好与记忆直接写入', description: '记住、修改、整理长期偏好时直接执行（含日报工作台里的记忆改写）。' },
   { key: 'memberPermission', title: '子助理不再逐次询问', description: '权限设为「每次询问」的子助理也按自动审批运行，可直接用读写与命令工具。' },
   { key: 'teamActions', title: '团队写文件与执行命令', description: '团队副作用提案、帮助任务改动与验证命令提交后自动批准。' },
-  { key: 'computerUse', title: '电脑操作与截图', description: '读取窗口、截图、点击输入、运行本机命令时自动批准（总助理和子助理）。' },
+  { key: 'computerUse', title: '电脑操作与截图', description: '打开后进入通用操作电脑模式：截整屏或局部放大直接给模型看图，按图上坐标点击、拖拽、滚动、打字、快捷键、切换窗口一步执行（总助理和具备操作电脑能力的子助理）；关掉回到逐次审批。' },
   { key: 'mailSend', title: '发送邮件', description: '发送邮件不再逐封批准，直接按草稿发出。' },
   { key: 'dataDeletion', title: '删除活动与资料', description: '删除活动记录、导入资料、导出文件、撤销日报版本时直接执行。' },
   { key: 'captureScope', title: '活动采集与工作事项确认', description: '开启活动记录、开启窗口标题、确认工作事项时直接生效。' },

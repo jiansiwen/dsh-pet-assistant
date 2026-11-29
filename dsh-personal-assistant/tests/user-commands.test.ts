@@ -525,7 +525,8 @@ test('日报列表：有数据 / 空 / 读不到 三种形态', async () => {
 
 test('成员列表：有数据 / 空 / 读不到 三种形态', async () => {
   const filled = harness({ lists: { members: () => [{ name: '小会', role: 'wukong', enabled: true, quota: '1200/8000' }] } })
-  assert.deepEqual((await filled.command('assistant-team-list').handler({})).text.split(' | '), ['小会', '助理1', '在岗', '1200/8000'])
+  // 6 列：名称、角色、职责、性格/形象/音色、状态、额度；职责与风格都没填时显示 —。
+  assert.deepEqual((await filled.command('assistant-team-list').handler({})).text.split(' | '), ['小会', '助理1', '—', '—', '在岗', '1200/8000'])
   assert.equal((await harness({ lists: { members: () => [] } }).command('assistant-team-list').handler({})).text, '还没有成员')
   assert.equal((await harness({ lists: { members: () => null } }).command('assistant-team-list').handler({})).text, '暂时读不到成员')
 })

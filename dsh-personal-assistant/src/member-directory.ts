@@ -21,6 +21,7 @@ type RoleStyle = Pick<MemberDraft, 'skinId' | 'personality' | 'voiceProfile' | '
 function defaults(): Extension {
 return { description: '', personality: '', permissionMode: 'ask', reportMode: 'chief', speechBy: 'self', voiceDesign: '', provider: '', model: '', maxTokens: 16384, capabilities: [], allowedTools: [],
     dailyTokenLimit: 0, totalTokenLimit: 0, thresholdPercent: 80, timezone: 'Asia/Shanghai', sessionId: null,
+    taskTimeoutMinutes: 0,
     kind: 'expert', binding: null, platformAuth: null }
 }
 
@@ -157,6 +158,7 @@ function extension(profile: MemberProfile): Extension {
   return { description: profile.description, personality: profile.personality, permissionMode: profile.permissionMode, reportMode: profile.reportMode, speechBy: profile.speechBy, voiceDesign: profile.voiceDesign, provider: profile.provider, model: profile.model, maxTokens: profile.maxTokens,
     capabilities: profile.capabilities, allowedTools: profile.allowedTools, dailyTokenLimit: profile.dailyTokenLimit,
     totalTokenLimit: profile.totalTokenLimit, thresholdPercent: profile.thresholdPercent, timezone: profile.timezone, sessionId: profile.sessionId,
+    taskTimeoutMinutes: profile.taskTimeoutMinutes ?? 0,
     kind: profile.kind, binding: profile.binding, platformAuth: profile.platformAuth, scheduleWorkspaceId: profile.scheduleWorkspaceId }
 }
 function normalizeRoleStyle(style: RoleStyle): Required<RoleStyle> {
@@ -219,6 +221,7 @@ const reportMode = draft.reportMode ?? 'chief'
     maxTokens: integer(draft.maxTokens, '单次输出额度', 1, 131072), capabilities: [...new Set(draft.capabilities)],
     allowedTools: [...new Set(draft.allowedTools)], dailyTokenLimit: integer(draft.dailyTokenLimit, '日额度'),
     totalTokenLimit: integer(draft.totalTokenLimit, '总额度'), thresholdPercent: integer(draft.thresholdPercent ?? 80, '申请阈值', 1, 100), timezone,
+    taskTimeoutMinutes: integer(draft.taskTimeoutMinutes ?? 0, '任务超时', 0, 120),
     kind, binding, platformAuth: kind === 'platform' ? null : platformAuth }
 }
 
@@ -587,6 +590,17 @@ toolPolicy: { mode: 'read-only', denyTools: [...current.toolPolicy.denyTools] },
       this.notifyThreshold(profile.assistantId, this.measure(profile, now, String(row.day)).view, now)
       const current = this.measure(profile, now).view
       this.notifyThreshold(profile.assistantId, current, now)
+    })
+  }
+
+  /**
+   * 请求在发出前就被拒绝（图片/上下文预算超限）：没有计费、没有输出，
+   * 删掉预留而不是记成"用量未知"——记未知会让不限量成员也背上"账本不干净"的提示。
+   */
+  abandonUsage(requestId: string): void {
+    const id = text(requestId, '请求编号', 256, true)
+    this.transaction(() => {
+      this.db.prepare("DELETE FROM member_usage WHERE request_id = ? AND state = 'pending'").run(id)
     })
   }
 

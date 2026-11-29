@@ -88,6 +88,8 @@ export interface MemberDraft {
   totalTokenLimit: number
   thresholdPercent: number
   timezone: string
+  /** 单次任务墙钟上限（分钟，1–120）；0 或不填 = 跟随默认（20 分钟）。 */
+  taskTimeoutMinutes?: number
   kind?: MemberKind
   binding?: SubAssistantBinding | null
   /** 本机专家的平台凭据；platform 类型成员用 binding 里的同名字段。 */

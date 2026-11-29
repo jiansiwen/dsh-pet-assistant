@@ -1,5 +1,8 @@
 import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { pathToFileURL } from 'node:url'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { ROLE_PERSONALITY_LIMIT } from '../role-preset-types.ts'
 import type { PreparedMemberRole } from './role-presets.ts'
 import { RolePresetError } from './role-preset-store.ts'
@@ -35,8 +38,10 @@ function text(value: unknown, max = 16000): string {
   return value
 }
 function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) throw new Error('invalid_input')
-  return value
+  // 旧版编辑器可能把数字表单以字符串提交；这里接受纯数字字符串，避免把保存挡在本地。
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < min || n > max) throw new Error('invalid_input')
+  return n
 }
 function bool(value: unknown): boolean {
   if (typeof value !== 'boolean') throw new Error('invalid_input')
@@ -74,7 +79,7 @@ function displayBody(body: RecordValue): RecordValue {
   if (typeof body.appSecret === 'string' && body.appSecret) next.appSecret = hidden
   return next
 }
-const draftKeys = ['displayName', 'description', 'personality', 'permissionMode', 'reportMode', 'speechBy', 'persona', 'voiceProfile', 'voiceDesign', 'skinId', 'enabled', 'provider', 'model', 'maxTokens', 'capabilities', 'allowedTools', 'dailyTokenLimit', 'totalTokenLimit', 'thresholdPercent', 'timezone', 'scheduleWorkspaceId', 'kind', 'binding', 'platformAuth', 'apiKey', 'appSecret']
+const draftKeys = ['displayName', 'description', 'personality', 'permissionMode', 'reportMode', 'speechBy', 'persona', 'voiceProfile', 'voiceDesign', 'skinId', 'enabled', 'provider', 'model', 'maxTokens', 'capabilities', 'allowedTools', 'dailyTokenLimit', 'totalTokenLimit', 'thresholdPercent', 'timezone', 'taskTimeoutMinutes', 'scheduleWorkspaceId', 'kind', 'binding', 'platformAuth', 'apiKey', 'appSecret']
 /** 子助理绑定（桥上白名单形状；https/回环等深度校验在插件 member-directory）。 */
 function subAssistantBinding(value: unknown): SubAssistantBinding {
   const bound = record(value)
@@ -101,13 +106,15 @@ function platformAuthValue(value: unknown): PlatformAuth {
     signEndpoint: text(auth.signEndpoint, 2048), signUserId: text(auth.signUserId, 128) }
 }
 function draft(value: RecordValue, writing = false): MemberDraft {
+  // 旧版编辑器可能缺字段（例如升级前保存的草稿）；这里一律按默认值补齐，避免旧前端把保存挡在本地。
   const next: MemberDraft = {
-    displayName: text(value.displayName, 80), description: text(value.description, 2000), personality: text(value.personality, ROLE_PERSONALITY_LIMIT),
-    permissionMode: choice(value.permissionMode, ['ask', 'auto', 'full']), reportMode: choice(value.reportMode ?? 'chief', ['chief', 'self']), speechBy: choice(value.speechBy ?? 'self', ['self', 'chief']), persona: text(value.persona, 8000), voiceProfile: text(value.voiceProfile, 200), voiceDesign: text(value.voiceDesign, 2000),
-    skinId: text(value.skinId, 128), enabled: bool(value.enabled), provider: text(value.provider, 128), model: text(value.model, 256),
-    maxTokens: integer(value.maxTokens, 1, 131072), capabilities: list(value.capabilities, item => choice(item, MEMBER_CAPABILITIES)),
-    allowedTools: list(value.allowedTools, item => text(item, 128)), dailyTokenLimit: integer(value.dailyTokenLimit),
-    totalTokenLimit: integer(value.totalTokenLimit), thresholdPercent: integer(value.thresholdPercent, 1, 100), timezone: text(value.timezone, 128),
+    displayName: text(value.displayName ?? '', 80), description: text(value.description ?? '', 2000), personality: text(value.personality ?? '', ROLE_PERSONALITY_LIMIT),
+    permissionMode: choice(value.permissionMode ?? 'ask', ['ask', 'auto', 'full']), reportMode: choice(value.reportMode ?? 'chief', ['chief', 'self']), speechBy: choice(value.speechBy ?? 'self', ['self', 'chief']), persona: text(value.persona ?? '', 8000), voiceProfile: text(value.voiceProfile ?? '', 200), voiceDesign: text(value.voiceDesign ?? '', 2000),
+    skinId: text(value.skinId ?? 'panda', 128), enabled: bool(value.enabled ?? true), provider: text(value.provider ?? '', 128), model: text(value.model ?? '', 256),
+    maxTokens: integer(value.maxTokens ?? 16384, 1, 131072), capabilities: list(value.capabilities ?? [], item => choice(item, MEMBER_CAPABILITIES)),
+    allowedTools: list(value.allowedTools ?? [], item => text(item, 128)), dailyTokenLimit: integer(value.dailyTokenLimit ?? 0),
+    totalTokenLimit: integer(value.totalTokenLimit ?? 0), thresholdPercent: integer(value.thresholdPercent ?? 80, 1, 100), timezone: text(value.timezone ?? 'Asia/Shanghai', 128),
+    taskTimeoutMinutes: integer(value.taskTimeoutMinutes ?? 0, 0, 120),
     kind: value.kind === undefined ? undefined : choice(value.kind, MEMBER_KINDS),
     binding: value.binding === undefined || value.binding === null ? (value.binding === null ? null : undefined) : subAssistantBinding(value.binding),
     platformAuth: value.platformAuth === undefined || value.platformAuth === null ? (value.platformAuth === null ? null : undefined) : platformAuthValue(value.platformAuth),
@@ -116,7 +123,9 @@ function draft(value: RecordValue, writing = false): MemberDraft {
     scheduleWorkspaceId: value.scheduleWorkspaceId == null ? value.scheduleWorkspaceId as null | undefined : identifier(value.scheduleWorkspaceId),
   }
   if (writing) {
-    if (!next.displayName.trim() || !!next.provider.trim() !== !!next.model.trim() || next.allowedTools.length > 0) throw new Error('invalid_input')
+    // allowedTools 是历史遗留的精确工具名，界面早已不再编辑；写入时统一清空，避免旧配置挡住保存。
+    next.allowedTools = []
+    if (!next.displayName.trim() || !!next.provider.trim() !== !!next.model.trim()) throw new Error('invalid_input')
     if (next.platformAuth !== undefined && next.platformAuth !== null && !next.capabilities.includes('platform')) throw new Error('invalid_input')
     if (next.appSecret !== undefined) {
       const hasAuth = next.kind === 'platform'
@@ -460,7 +469,20 @@ export function registerMemberManagement(options: Options): () => void {
       }
       command = freeze(parsed)
     } catch (error) {
-      return error instanceof RolePresetError ? { ok: false, error: { code: 'role_preset', message: error.message } } : failure('invalid_input')
+      if (error instanceof RolePresetError) return { ok: false, error: { code: 'role_preset', message: error.message } }
+      // 本地校验失败时把原始入参留档（脱敏），便于定位是哪个字段被旧编辑器写坏了。
+      try {
+        const copy = JSON.parse(JSON.stringify(raw ?? null)) as RecordValue | null
+        if (copy && typeof copy === 'object') {
+          delete copy.apiKey; delete copy.appSecret
+          const inner = copy.draft
+          if (inner && typeof inner === 'object' && !Array.isArray(inner)) { delete (inner as RecordValue).apiKey; delete (inner as RecordValue).appSecret }
+        }
+        const dir = join(homedir(), '.dsh', 'dsh-pet')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'member-save-error.json'), JSON.stringify({ at: new Date().toISOString(), action, raw: copy, error: error instanceof Error ? error.message : String(error) }, null, 2), 'utf8')
+      } catch { /* 留档失败不影响报错 */ }
+      return failure('invalid_input')
     }
     saving = true
     try {

@@ -4,6 +4,7 @@ import type { MemberRuntime } from './member-runtime.ts'
 import { documentSessionScope } from './member-runtime.ts'
 import { MEMBER_CAPABILITIES, MEMBER_PERMISSION_MODES, MEMBER_REPORT_MODES, MEMBER_SPEECH_BY, type MemberDraft, type MemberProfile, type MemberSnapshot, type PlatformAuth } from './member-contract.ts'
 import type { MemberMemory } from './member-memory.ts'
+import { MEMORY_KINDS, type MemoryStore } from './memory.ts'
 import { reminderScheduleSchema, type CompanionHttpResult, type ReminderSchedule } from './companion-contract.ts'
 import type { MemberScheduleRecord } from './team-domain.ts'
 
@@ -42,9 +43,11 @@ const draft = z.object({
   voiceDesign: roleStyle.shape.voiceDesign.default(''),
   persona: z.string().max(8000),
   enabled: z.boolean(), provider: z.string().trim().max(128), model: z.string().trim().max(256),
-  maxTokens: z.number().int().min(1).max(32768), capabilities: z.array(z.enum(MEMBER_CAPABILITIES)).max(MEMBER_CAPABILITIES.length),
+  maxTokens: z.number().int().min(1).max(131072), capabilities: z.array(z.enum(MEMBER_CAPABILITIES)).max(MEMBER_CAPABILITIES.length),
   allowedTools: z.array(z.string().min(1).max(100)).max(100), dailyTokenLimit: limit, totalTokenLimit: limit,
   thresholdPercent: z.number().min(1).max(100), timezone: z.string().min(1).max(100),
+  /** 单次任务超时（分钟）：0 跟随默认；上限与目录、桌宠一致。 */
+  taskTimeoutMinutes: z.number().int().min(0).max(120).default(0),
   kind: z.enum(['expert', 'platform', 'local-cli']).default('expert'),
   scheduleWorkspaceId: z.string().uuid().nullish(),
   binding: binding.nullish(),
@@ -80,10 +83,21 @@ const scheduleDelete = z.object({ action: z.literal('delete'), scheduleId: z.str
 const scheduleEditSchema = z.discriminatedUnion('action', [scheduleCreate, scheduleUpdate, scheduleDelete])
 const scheduleRunSchema = z.object({ scheduleId: z.string().trim().min(1).max(100) }).strict()
 export type MemberScheduleEditInput = z.infer<typeof scheduleEditSchema>
+/** 总助理记忆：编辑器直接写全局记忆；修改时用 replaceIds 让旧条失效，保留来源账。 */
+const ownerMemoryDraft = z.object({
+  id: z.string().trim().min(1).max(200).optional(),
+  kind: z.enum(MEMORY_KINDS),
+  topic: z.string().trim().min(1).max(200),
+  text: z.string().trim().min(1).max(4000),
+  visibility: z.enum(['private']).optional(),
+}).strict()
+const ownerMemoryDelete = z.object({ reason: z.string().trim().max(200).optional() }).strict()
 
 export class MemberManagement {
   private readonly options: {
     directory: MemberDirectory; runtime: MemberRuntime; memories: MemberMemory
+    /** 总助理自己的记忆库；记忆与技能页直接新增/修改/删除。 */
+    ownerMemories?: MemoryStore
     enabled(): boolean; setMode(enabled: boolean): Promise<void>
     defaultModel(): { provider: string; model: string } | null
     changed(): void
@@ -192,6 +206,18 @@ export class MemberManagement {
   private idle(id: string): void {
     if (!this.options.directory.get(id)) throw new Error('智能体不存在')
     if (this.options.runtime.busy(id)) throw new Error('该智能体正在工作，请任务结束后修改')
+  }
+  /** 总助理记忆列表：包含候选/私密/冲突，界面据 status 如实标注。 */
+  private ownerMemoryRows(): Array<Record<string, unknown>> {
+    const store = this.options.ownerMemories
+    if (!store) return []
+    const now = Date.now()
+    return store.list({}, now).map(record => ({
+      id: record.id, kind: record.kind, topic: record.topic, text: record.text,
+      scope: record.scope.kind, status: record.status, sensitivity: record.sensitivity,
+      revision: record.revision, updatedAt: record.updatedAt, expiresAt: record.expiresAt,
+      shared: store.isShared(record.id),
+    }))
   }
   /** 密钥只在桥上一程：apiKey 随即入加密存储换成 secretId，此后草稿与快照只携带标识。 */
   private settle(input: z.infer<typeof draft>, current?: MemberProfile | null): MemberDraft {
@@ -397,6 +423,33 @@ export class MemberManagement {
         return { status: 200, body: result }
       }
       /*
+       * 总助理自己的记忆：记忆与技能页直接增删改。
+       *
+       * 只走全局范围（scopeKind: 'global'）：这里是"总助理记住的事"，
+       * 项目/会话范围由对话自动产生，不在编辑器里手工制造。
+       */
+      const ownerMemory = /^\/companion\/v1\/owner\/memories(?:\/([A-Za-z0-9_-]+)\/delete)?$/.exec(pathname)
+      if (ownerMemory) {
+        const store = this.options.ownerMemories
+        if (!store) return { status: 503, body: { code: 'UNAVAILABLE', message: '记忆库未装配' } }
+        if (method === 'GET' && !ownerMemory[1]) return { status: 200, body: { records: this.ownerMemoryRows() } }
+        if (method !== 'POST') throw new Error('不支持的请求方式')
+        if (ownerMemory[1]) {
+          const input = ownerMemoryDelete.parse(raw ?? {})
+          store.delete(ownerMemory[1], input.reason ?? '用户从记忆与技能页删除', Date.now())
+        } else {
+          const input = ownerMemoryDraft.parse(raw)
+          const result = store.put({ kind: input.kind, topic: input.topic, text: input.text,
+            scopeKind: 'global', scopeId: '', sourceRefs: ['owner-editor'],
+            ...(input.visibility ? { visibility: input.visibility } : {}),
+            ...(input.id ? { replaceIds: [input.id] } : {}),
+            actor: { id: 'local-owner', isUser: true } }, Date.now())
+          if (!result.ok) return { status: 422, body: { code: 'INVALID_INPUT', message: result.message } }
+        }
+        this.options.changed()
+        return { status: 200, body: { records: this.ownerMemoryRows() } }
+      }
+      /*
        * 记忆共享开关。
        *
        * 放在这里而不是新开一套接口：界面（成员管理页）已经通过 `/companion/v1/members`
@@ -571,7 +624,7 @@ export class MemberManagement {
       this.options.changed()
       return { status: 200, body: this.snapshot() }
     } catch (error) {
-      if (error instanceof z.ZodError) return { status: 422, body: { code: 'INVALID_INPUT', message: '配置字段无效，请核对名称、模型、额度、权限和时区' } }
+      if (error instanceof z.ZodError) return { status: 422, body: { code: 'INVALID_INPUT', message: '配置字段无效，请核对名称、模型、额度、权限和时区', issues: error.issues } }
       return { status: 409, body: { code: 'MEMBER_CONFLICT', message: error instanceof Error ? error.message : '成员操作未完成，请刷新核对' } }
     }
   }

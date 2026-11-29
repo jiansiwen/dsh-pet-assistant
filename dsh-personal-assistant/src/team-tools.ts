@@ -18,6 +18,7 @@ import { PATH_TARGET_TOOLS, canonicalPath, canonicalRoot, fileVersion, gateDecis
 import { HelpTaskError } from './help-task.ts'
 import type { SessionBridge } from './bridge.ts'
 import type { TaskOutcome, TeamService } from './team.ts'
+import type { MemberProfile } from './member-contract.ts'
 import { REVIEW_RESOLUTIONS, TERMINAL_TASK_STATUSES, type MemberConfig, type OperationRecord } from './team-domain.ts'
 
 interface TeamHost {
@@ -172,15 +173,19 @@ export function registerTeamTools(host: TeamHost, options: TeamToolOptions): () 
       evidence: { type: 'array', items: { type: 'string' }, description: '交给成员的已知材料（文件路径、报错原文、用户原话等）' },
       acceptance: { type: 'array', items: { type: 'string' }, description: '可核验的交付要求。普通分析或查询有结论即可结束；未达到要求应报告阻碍' },
       dependsOn: { type: 'array', items: { type: 'string' }, description: '前置任务 id；前置未完成时本任务留在排队状态' },
+      timeoutMinutes: { type: 'number', description: '本次任务的墙钟上限（分钟，1–60）。默认 20；涉及逐页操作 GUI/网页的复杂任务建议传 30–45，避免做到一半被超时取消' },
     },
     output: textOutput,
     async execute(
-      args: { member: string; goal: string; evidence?: string[]; acceptance?: string[]; dependsOn?: string[]; budgetTokens?: number },
+      args: { member: string; goal: string; evidence?: string[]; acceptance?: string[]; dependsOn?: string[]; budgetTokens?: number; timeoutMinutes?: number },
       exec: unknown,
     ) {
       const context = exec as ExecContext
       if (!context.agent) return json({ ok: false, error: '当前执行上下文没有可绑定的会话 agent，无法委派子代理' })
       if (args.budgetTokens !== undefined && args.budgetTokens !== 0) return json({ ok: false, error: '委派工具不能设置或扩大额度，请由本人在团队设置中确认；旧预算参数非零时拒绝' })
+      if (args.timeoutMinutes !== undefined && (!Number.isFinite(args.timeoutMinutes) || args.timeoutMinutes < 1 || args.timeoutMinutes > 60)) {
+        return json({ ok: false, error: 'timeoutMinutes 必须是 1–60 之间的分钟数' })
+      }
       const member = team.resolveByName(args.member)
       if (!member) {
         return json({
@@ -193,14 +198,19 @@ export function registerTeamTools(host: TeamHost, options: TeamToolOptions): () 
       const kind = (member as MemberConfig & { kind?: string }).kind
       if (kind === 'platform' || kind === 'local-cli') return json({ ok: false, member: member.displayName,
         note: '这位成员通过已配置的外部适配器运行，请用 personal_assistant_dispatch_subassistant，未用总助理身份代跑。' })
+      const profile = member as MemberConfig & Partial<MemberProfile>
+      // 超时优先级：本次派活显式传的 > 成员自己设置的任务超时 > 全局默认。
+      const memberMinutes = typeof profile.taskTimeoutMinutes === 'number' && profile.taskTimeoutMinutes > 0 ? profile.taskTimeoutMinutes : undefined
+      const minutes = args.timeoutMinutes ?? memberMinutes
       const task = team.submitTask({
         goal: args.goal,
         inputEvidence: args.evidence ?? [],
         acceptance: args.acceptance ?? [],
         ownerId: member.assistantId,
-        toolScope: 'read-only',
+        toolScope: profile.capabilities?.includes('computer') && profile.permissionMode !== 'ask' ? 'side-effect' : 'read-only',
         dependsOn: args.dependsOn ?? [],
         originChannel: 'dsh-session',
+        ...(minutes === undefined ? {} : { deadlineAt: Date.now() + Math.round(minutes * 60_000) }),
       })
       const signal = context.signal ?? new AbortController().signal
       try {

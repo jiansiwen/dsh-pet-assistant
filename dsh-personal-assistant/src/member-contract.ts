@@ -76,7 +76,7 @@ export interface PlatformAuth {
   signUserId: string
 }
 /** normalize 之后的完整草稿：子助理三字段已定值，可直接并入 MemberProfile。 */
-export type NormalizedMemberDraft = MemberDraft & Required<Pick<MemberDraft, 'kind' | 'binding' | 'reportMode' | 'platformAuth'>>
+export type NormalizedMemberDraft = MemberDraft & Required<Pick<MemberDraft, 'kind' | 'binding' | 'reportMode' | 'platformAuth' | 'taskTimeoutMinutes'>>
 export interface MemberProfile extends MemberConfig {
   description: string
   personality: string
@@ -96,6 +96,8 @@ export interface MemberProfile extends MemberConfig {
   thresholdPercent: number
   timezone: string
   sessionId: string | null
+  /** 这位成员单次任务的墙钟上限（分钟）；0 表示跟随全局默认。 */
+  taskTimeoutMinutes: number
   scheduleWorkspaceId?: string | null
   kind: MemberKind
   binding: SubAssistantBinding | null
@@ -205,6 +207,8 @@ export interface MemberDraft {
   totalTokenLimit: number
   thresholdPercent: number
   timezone: string
+  /** 这位成员单次任务的墙钟上限（分钟，1–120）；不填或 0 表示跟随全局默认。 */
+  taskTimeoutMinutes?: number
   /** 仅本机成员：定时与邮件值守使用的宿主工作区，不由模型提供路径。 */
   scheduleWorkspaceId?: string | null
   /** 子助理两字段；缺省=expert/无绑定（normalize 补默认，旧调用方零改动）。 */
