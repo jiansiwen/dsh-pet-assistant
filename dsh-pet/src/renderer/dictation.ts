@@ -237,6 +237,8 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
   let sampleRate = 0
   /** 点按钮即开始录：开口与否不再决定"能不能录"，只决定"说完要不要自动停"。 */
   let hasSpoken = false
+  let voicedMs = 0
+  let speechStartNotified = false
   let silenceMs = 0
   let elapsedMs = 0
   let finished = false
@@ -262,25 +264,38 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
     // 流式喂数在一切判定之前：识别器要的是完整时间轴，静音也照喂。
     options.onChunk?.(resampleTo16k(chunk, sampleRate))
     const rms = frame.rms
-    // 前 0.7 秒量噪声基线（带自动增益的流底噪要几百毫秒才稳定），阈值供静音判定用。
-    // 判定失灵的代价只是"不会自动停"（点一下红点手动停兜底），绝不会再卡住录音。
-    if (threshold === 0 && baselineMs < BASELINE_MS) {
-      baselineSamples.push(rms)
-      baselineMs += frame.durationMs
-      if (baselineMs >= BASELINE_MS) threshold = speechThreshold(noiseBaseline(baselineSamples))
+    // 前 0.7 秒量噪声基线；但基线阶段也用绝对下限检测开口，立即说的短口令不能被当成噪声。
+    if (!hasSpoken && baselineMs < BASELINE_MS) {
+      // 基线前先用较高的临时下限认开口：0.005 会把 0.01 左右的常见底噪误判成说话，
+      // 之后基线永远采不完；立即说的正常口令仍能在这里第一时间命中。
+      const provisional = Math.max(speechThreshold(0), 0.02)
+      if (rms >= provisional) {
+        threshold = provisional
+        hasSpoken = true
+      } else {
+        baselineSamples.push(rms)
+        baselineMs += frame.durationMs
+        if (baselineMs >= BASELINE_MS) threshold = speechThreshold(noiseBaseline(baselineSamples))
+      }
     }
     samples.push(chunk)
     totalFrames += chunk.length
     if (rms >= threshold && threshold > 0 && !hasSpoken) {
       hasSpoken = true
-      options.onSpeechStart?.()
     }
     if (hasSpoken) {
       if (rms < threshold) {
         silenceMs += frame.durationMs
+        if (silenceMs > 200) voicedMs = 0
         if ((options.endOnSilence ?? true) && silenceMs >= END_SILENCE_MS) finished = true
       } else {
         silenceMs = 0
+        voicedMs += frame.durationMs
+        // 连续 120ms 才算真实开口：短促咳嗽/键盘声不重置提问等待，长句也不会漏掉。
+        if (!speechStartNotified && voicedMs >= 120) {
+          speechStartNotified = true
+          options.onSpeechStart?.()
+        }
       }
     }
     if (elapsedMs >= maxDurationMs) finished = true

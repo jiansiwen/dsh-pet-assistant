@@ -179,20 +179,20 @@ contextBridge.exposeInMainWorld('petApi', {
     ipcRenderer.invoke('approval-open', proposalId) as Promise<{ ok: boolean; error?: string }>,
   /** 听写第一拍：申请麦克风并开流式会话。streaming=true 时走逐帧喂数。 */
   asrBegin: (options?: { bargeIn?: boolean; voiceprint?: boolean }) =>
-    ipcRenderer.invoke('asr-begin', options) as Promise<{ ok: boolean; streaming?: boolean; direct?: boolean; error?: string }>,
+    ipcRenderer.invoke('asr-begin', options) as Promise<{ ok: boolean; requestId?: string; streaming?: boolean; direct?: boolean; error?: string }>,
   /** 流式喂数：一帧 16kHz Int16 PCM（base64），返回当前累积的识别文本。 */
-  asrStreamFeed: (chunkBase64: string) =>
-    ipcRenderer.invoke('asr-stream-feed', chunkBase64) as Promise<{ text: string }>,
+  asrStreamFeed: (requestId: string, chunkBase64: string) =>
+    ipcRenderer.invoke('asr-stream-feed', requestId, chunkBase64) as Promise<{ text: string; stale?: boolean }>,
   /** 流式收尾：取最终全文并归还麦克风给唤醒监听。 */
-  asrStreamStop: () =>
-    ipcRenderer.invoke('asr-stream-stop') as Promise<{ ok: boolean; text: string }>,
+  asrStreamStop: (requestId: string) =>
+    ipcRenderer.invoke('asr-stream-stop', requestId) as Promise<{ ok: boolean; text: string; stale?: boolean }>,
   /**
    * 听写第二拍：收渲染层已转好的 base64 wav 去转写；无论成败都顺带归还麦克风。
    * 参数必须是字符串——ArrayBuffer 跨 contextBridge 的参数拷贝本身就会抛
    * Illegal invocation，转换必须发生在渲染层调用侧（dictation.ts 的 arrayBufferToBase64）。
    */
-  asrTranscribe: (wavBase64: string) =>
-    ipcRenderer.invoke('asr-transcribe', wavBase64) as Promise<{ ok: boolean; text?: string; error?: string }>,
+  asrTranscribe: (requestId: string, wavBase64: string) =>
+    ipcRenderer.invoke('asr-transcribe', requestId, wavBase64) as Promise<{ ok: boolean; text?: string; error?: string; stale?: boolean }>,
   /** 听写回退：渲染层录不了时由主进程录音并转写（仲裁也在这条里完成）。 */
   asrRecordFallback: () =>
     ipcRenderer.invoke('asr-record-fallback') as Promise<{ ok: boolean; text?: string; error?: string }>,
@@ -286,7 +286,7 @@ contextBridge.exposeInMainWorld('petApi', {
     ipcRenderer.send('proactive-respond', kind),
   /** 讲解播放状态：是否在出声，以及合成不可用时的原因。 */
   onSpeechState: (callback: (status: SpeechStatus) => void) => {
-    subscribe('speech-state', status => callback(status as SpeechStatus))
+    return listen('speech-state', status => callback(status as SpeechStatus))
   },
   /**
    * 会话流水（正文/思考/工具/输入）：按发生顺序显示，归属与出错以 chat 的返回值为准。
@@ -299,8 +299,8 @@ contextBridge.exposeInMainWorld('petApi', {
     return listen('chat-delta', payload => callback(payload as BridgeEventPayload))
   },
   /** 语音识别的流式增量：mimo 等服务边识别边出字，最终文本以 asrTranscribe 返回值为准。 */
-  onAsrDelta: (callback: (delta: { text: string }) => void) => {
-    subscribe('asr-delta', payload => callback(payload as { text: string }))
+  onAsrDelta: (callback: (delta: { requestId: string; text: string }) => void) => {
+    return listen('asr-delta', payload => callback(payload as { requestId: string; text: string }))
   },
   openDoc: (path: string) => ipcRenderer.invoke('doc-open', path) as Promise<DocReplyResult>,
   explainDoc: (path: string, from?: number, speak?: boolean, assistantId?: string) =>

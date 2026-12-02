@@ -13,7 +13,7 @@ import { useGroupScene } from './useGroupScene.js'
 import { usePetBehavior, type PetAction, type PetBehavior } from './usePetBehavior.js'
 import { usePetFrames, usePetSkinImages, usePetVideos } from './usePetImage.js'
 import {
-  actionForStatus, characterHitbox, clampToViewport, isWorking, needsAttention, presentationSeat, proactiveHitboxExtra,
+  actionForStatus, characterHitbox, clampToViewport, isWorking, needsAttention, presentationSeatInViewport, proactiveHitboxExtra,
   registerCharacterHitbox, seatPositions, unregisterCharacterHitbox,
   type ExitStage, type StageMember, type StageTaskStatus,
 } from './stage-layout.js'
@@ -230,15 +230,17 @@ export interface TeamStageProps {
   /** 交接中的登场/退场角色 id 集合。 */
   enteringIds?: ReadonlySet<string> | null
   leavingIds?: ReadonlySet<string> | null
-  /** 正在进行文档演讲的角色 id：演讲期间默认站在屏幕左下角，讲完恢复原位，不改写平时保存的坐标。 */
+  /** 正在进行文档演讲的角色 id：演讲期间默认站在屏幕右下角，讲完恢复原位，不改写平时保存的坐标。 */
   presentingId?: string | null
+  /** 演讲窗口所在显示器工作区（相对舞台）；为空时退回整个舞台。 */
+  presentationViewport?: { x: number; y: number; width: number; height: number } | null
 }
 
 export default function TeamStage({ members, assistantActive, statusByAssistant, positions, selectedId, chatOpen = false, onSelect,
   exitStage, portalPhase, showPortal = false, focusMode = false, characterSkins, idleSleepMinutes = 2, sleepMinutes = 20,
   petScale = 1, petOpacity = 1, dockedId = null,
   onPersist, onContextMenu, onDragStart, proactive, onProactiveRespond, handleRef, enteringIds = null, leavingIds = null,
-  presentingId = null }: TeamStageProps) {
+  presentingId = null, presentationViewport = null }: TeamStageProps) {
   const cast = useMemo(() => members.filter(member => member.enabled !== false && member.assistantId)
     .map(member => manifestFor(member, characterSkins)), [members, characterSkins])
   const [viewport, setViewport] = useState(() => ({
@@ -253,13 +255,13 @@ export default function TeamStage({ members, assistantActive, statusByAssistant,
   }, [])
   const seats = useMemo(() => seatPositions(cast.length, viewport.width, viewport.height), [cast.length, viewport])
   const homes = useMemo(() => cast.map((manifest, index) => {
-    // 演讲中的助理默认站在屏幕左下角（不覆盖用户平时保存的 positions），讲完自动回到原位。
+    // 演讲中的助理钉在演讲窗口所在屏右下角；不覆盖平时保存的 positions，讲完自动回原位。
     if (presentingId && manifest.assistantId === presentingId) {
-      return presentationSeat(viewport.width, viewport.height)
+      return presentationSeatInViewport(presentationViewport, viewport)
     }
     const saved = positions?.[manifest.assistantId]
     return saved ? clampToViewport(saved, viewport.width, viewport.height) : seats[index] ?? { x: 8, y: 8 }
-  }), [cast, positions, seats, viewport, presentingId])
+  }), [cast, positions, seats, viewport, presentingId, presentationViewport])
 
   // 只把可参与场景的状态提到舞台；位置每帧更新仍留在角色内部。
   const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(() => new Set())

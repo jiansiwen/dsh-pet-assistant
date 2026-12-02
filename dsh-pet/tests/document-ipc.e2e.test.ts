@@ -18,8 +18,9 @@ import type { InterruptLevel, SpeechRequest } from '../src/main/speech.ts'
 import { Narrator, type NarratorHooks, type TtsTransport, type TtsWorkerEvent } from '../src/main/tts.ts'
 import { AudioCaptureService, type CaptureDeps, type CaptureReceipt, type ProcessorLike } from '../src/renderer/audio-capture.ts'
 import { installAudioBridge, type AudioBridgeApi, type AudioGrantsPayload } from '../src/renderer/barge-in.ts'
-import type { DocRoots, DocState } from '../src/renderer/types.js'
+import type { DocQaState, DocRoots, DocState } from '../src/renderer/types.js'
 import type { SessionCommand, SessionResult, SessionSnapshot, VoiceTurn, VoiceTurnCompletion } from '../src/session-types.ts'
+import { DOC_QUESTION_WINDOW_MS } from '../src/voice-conversation.ts'
 
 /** tsconfig 的 lib 停在 ES2022，这里按 tts-edge-worker.test.ts 的写法自备一个延迟量。 */
 function deferred<T>() {
@@ -50,6 +51,11 @@ const chatEvents = new EventEmitter()
 const uiEvents = new EventEmitter()
 let fakeMeetingTranscription = false
 let fakeAsrText = '测试会议转写'
+type FakeAsrResult = { ok: true; text: string } | { ok: false; error: string }
+const defaultFakeTranscribeWav = async (): Promise<FakeAsrResult> => fakeMeetingTranscription
+  ? { ok: true, text: fakeAsrText }
+  : { ok: false, error: '隔离测试不调用识别模型' }
+let fakeTranscribeWav = defaultFakeTranscribeWav
 let confirmMeetingPresentation: () => Promise<{ response: number }> = async () => ({ response: 1 })
 let claimDesktopCommand: () => Promise<{ status: number; body: unknown }> = async () => ({ status: 200, body: { claimed: true } })
 let desktopResultStatus = 200
@@ -141,25 +147,37 @@ mock.module('../src/main/harness.ts', {
 const wpsOpens: string[] = []
 let wpsInstalled = false
 const readingViews: Array<{ path: string; format: string; content: string; sections: number[] }> = []
+const officeBounds = { x: 1180, y: 120, width: 1200, height: 800 }
+let officeView: FakeOfficeViewWindow
+class FakeOfficeViewWindow {
+  private doc: { path: string; fingerprint: string; format: string } | null = null
+  private options: { open(target: string): Promise<any>; read(doc: any): Promise<Uint8Array>; onShown?(): void }
+  constructor(options: { open(target: string): Promise<any>; read(doc: any): Promise<Uint8Array>; onShown?(): void }) {
+    this.options = options
+    officeView = this
+  }
+  async show(target: string, start?: { index: number }) {
+    const result = await this.options.open(target)
+    if (!result.ok) return result
+    this.doc = result.doc
+    const content = Buffer.from(await this.options.read(result.doc)).toString('utf8')
+    readingViews.push({ path: target, format: result.doc.format, content, sections: start ? [start.index] : [] })
+    this.options.onShown?.()
+    return { ok: true }
+  }
+  gotoSection(index: number, _pageNumber?: number | null) { readingViews.at(-1)?.sections.push(index) }
+  isOpen() { return this.doc !== null }
+  isShowing(target: string, fingerprint: string) { return this.doc?.path === target && this.doc.fingerprint === fingerprint }
+  bounds() { return this.doc === null ? null : { ...officeBounds } }
+  /** 模拟内置阅读窗口移动或缩放后的 onShown，只应抬桌宠层级。 */
+  move(next: Partial<typeof officeBounds>) { Object.assign(officeBounds, next); this.simulateShown() }
+  resize(next: Partial<typeof officeBounds>) { Object.assign(officeBounds, next); this.simulateShown() }
+  simulateShown() { this.options.onShown?.() }
+  close() { this.doc = null }
+  registerIpc() { return () => {} }
+}
 mock.module('../src/main/office-view-window.ts', {
-  namedExports: { OfficeViewWindow: class {
-    private doc: { path: string; fingerprint: string; format: string } | null = null
-    private options: { open(target: string): Promise<any>; read(doc: any): Promise<Uint8Array> }
-    constructor(options: { open(target: string): Promise<any>; read(doc: any): Promise<Uint8Array> }) { this.options = options }
-    async show(target: string, start?: { index: number }) {
-      const result = await this.options.open(target)
-      if (!result.ok) return result
-      this.doc = result.doc
-      const content = Buffer.from(await this.options.read(result.doc)).toString('utf8')
-      readingViews.push({ path: target, format: result.doc.format, content, sections: start ? [start.index] : [] })
-      return { ok: true }
-    }
-    gotoSection(index: number) { readingViews.at(-1)?.sections.push(index) }
-    isOpen() { return this.doc !== null }
-    isShowing(target: string, fingerprint: string) { return this.doc?.path === target && this.doc.fingerprint === fingerprint }
-    close() { this.doc = null }
-    registerIpc() { return () => {} }
-  } },
+  namedExports: { OfficeViewWindow: FakeOfficeViewWindow },
 })
 // 探测缓存的判定必须用**真实现**：接手替身时如果在这里重抄一份规则，产品一改就悄悄漂移。
 // 只把"拉起真实辅助脚本"的那部分换成替身。
@@ -198,7 +216,7 @@ mock.module('../src/main/asr.ts', {
     createStreamingSession: () => { throw new Error('隔离测试不得加载真实识别模型') },
     pcm16Base64ToFloat32: () => new Float32Array(0),
     streamingAvailable: () => false,
-    transcribeWav: async () => fakeMeetingTranscription ? { ok: true, text: fakeAsrText } : { ok: false, error: '隔离测试不调用识别模型' },
+    transcribeWav: () => fakeTranscribeWav(),
     warmSenseVoiceAsr: () => false,
     warmStreamingAsr: () => false,
   },
@@ -283,6 +301,9 @@ let audioGrantsListener: ((grants: AudioGrantsPayload) => void) | null = null
 const quit = deferred<void>()
 let windows = 0
 let stage: FakeBrowserWindow
+const stageBounds = { x: 320, y: 180, width: 960, height: 720 }
+const presentationWorkArea = { x: 0, y: 0, width: 1920, height: 1080 }
+const cursorScreenPoint = { x: 1400, y: 300 }
 class FakeBrowserWindow {
   webContents = {
     mainFrame: {},
@@ -294,15 +315,37 @@ class FakeBrowserWindow {
     on() {},
     setWindowOpenHandler() {},
   }
-  constructor() { windows++; stage = this }
-  show(): void {}
+  bounds = { ...stageBounds }
+  visible = true
+  moveTopCalls = 0
+  showInactiveCalls = 0
+  private listeners = new Map<string, Set<(...args: unknown[]) => void>>()
+  constructor(options?: { show?: boolean; width?: number; height?: number }) {
+    windows++
+    if (windows === 1) stage = this
+    this.visible = options?.show !== false
+    if (options?.width !== undefined) this.bounds.width = options.width
+    if (options?.height !== undefined) this.bounds.height = options.height
+  }
+  getBounds() { return { ...this.bounds } }
+  setBounds(next: Partial<typeof this.bounds>) { this.bounds = { ...this.bounds, ...next } }
+  isVisible(): boolean { return this.visible }
+  show(): void { this.visible = true }
+  showInactive(): void { this.visible = true; this.showInactiveCalls++ }
+  hide(): void { this.visible = false }
+  moveTop(): void { this.moveTopCalls++ }
   focus(): void {}
   async loadFile(): Promise<void> {}
   setAlwaysOnTop(): void {}
   setVisibleOnAllWorkspaces(): void {}
   setIgnoreMouseEvents(): void {}
   isDestroyed(): boolean { return false }
-  on(): void {}
+  on(event: string, listener: (...args: unknown[]) => void): this {
+    const listeners = this.listeners.get(event) ?? new Set()
+    listeners.add(listener)
+    this.listeners.set(event, listeners)
+    return this
+  }
 }
 class FakeTray {
   on(): void {}
@@ -334,7 +377,12 @@ mock.module('electron', {
       removeHandler: (channel: string) => ipcHandlers.delete(channel),
       removeAllListeners: (channel: string) => ipcListeners.delete(channel),
     },
-    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
+    screen: {
+      getPrimaryDisplay: () => ({ workArea: { ...presentationWorkArea } }),
+      getCursorScreenPoint: () => ({ ...cursorScreenPoint }),
+      getDisplayMatching: () => ({ workArea: { ...presentationWorkArea } }),
+      on() {},
+    },
     // 提醒投递装配会构造系统通知；文档测试没有待投递提醒，但它不能因缺替身而整包导入失败。
     Notification: class {
       static isSupported(): boolean { return true }
@@ -404,6 +452,48 @@ function send(channel: string, ...args: unknown[]): void {
 function sent<T>(channel: string): T[] {
   return messages.filter(message => message.channel === channel).map(message => message.payload as T)
 }
+type AsrBeginResult = { ok: boolean; requestId?: string; streaming?: boolean; direct?: boolean; error?: string }
+type AsrTranscribeResult = { ok: boolean; text?: string; error?: string; stale?: boolean }
+let currentAsrRequestId: string | null = null
+/** 真实 IPC 已按请求签发听写授权；后续转写和流式收尾必须携带同一 requestId。 */
+async function beginAsr(options: { bargeIn?: boolean; voiceprint?: boolean } = {}): Promise<AsrBeginResult> {
+  const result = await invoke<AsrBeginResult>('asr-begin', options)
+  if (result.ok) {
+    assert.equal(typeof result.requestId, 'string')
+    assert.ok(result.requestId)
+    currentAsrRequestId = result.requestId
+  }
+  return result
+}
+async function transcribeAsr(requestId: string, wav = ''): Promise<AsrTranscribeResult> {
+  try {
+    return await invoke<AsrTranscribeResult>('asr-transcribe', requestId, wav)
+  } finally {
+    // 旧请求迟到收尾不能清掉新请求的授权。
+    if (currentAsrRequestId === requestId) currentAsrRequestId = null
+  }
+}
+async function releaseAsr(): Promise<void> {
+  if (currentAsrRequestId !== null) await transcribeAsr(currentAsrRequestId)
+}
+function qaState(): DocQaState {
+  const state = sent<DocQaState>('doc-qa').at(-1)
+  assert.ok(state, '真实主进程应推送问答框状态')
+  return state
+}
+/** 回答结束保留可见问答框并继续监听，但绝不自动反问或恢复讲解。 */
+function assertQaWaiting(expectedAnswer?: string): DocQaState {
+  const state = qaState()
+  assert.equal(state.visible, true)
+  assert.equal(state.status, 'idle')
+  assert.equal(state.answerWindowOpen, true)
+  assert.ok(state.turns.length > 0)
+  if (expectedAnswer !== undefined) assert.equal(state.turns.at(-1)?.answer, expectedAnswer)
+  assert.equal(narrator.isSpeaking(), false)
+  assert.equal(playing, null)
+  assert.equal(outline().active, true, '回答结束后讲解成员仍在场')
+  return state
+}
 function outline(): Extract<DocState, { kind: 'outline' }> {
   const state = sent<DocState>('doc-state').at(-1)
   assert.equal(state?.kind, 'outline')
@@ -426,14 +516,14 @@ function playingText(): string {
 function drainDocAcks(): void {
   while (playing && DOC_ACK_TEXTS.has(playingText())) finishSentence()
 }
-function finishSentence(): string {
+function finishSentence(onlyCurrent = false): string {
   for (;;) {
     const current = playing
     assert.ok(current, '没有等待完成的音频句子')
     const text = Buffer.from(current.b64, 'base64').toString('utf8')
     playing = null
     deliver({ finished: { id: current.id } })
-    if (!DOC_ACK_TEXTS.has(text)) return text
+    if (onlyCurrent || !DOC_ACK_TEXTS.has(text)) return text
   }
 }
 async function startExplanation(from = 0): Promise<(typeof chats)[number]> {
@@ -489,6 +579,15 @@ beforeEach(async () => {
   meetingPresentationDialogs.length = 0
   readingViews.length = 0
   fakeMeetingTranscription = false
+  fakeAsrText = '测试会议转写'
+  fakeTranscribeWav = defaultFakeTranscribeWav
+  stage.bounds = { ...stageBounds }
+  stage.visible = true
+  stage.moveTopCalls = 0
+  stage.showInactiveCalls = 0
+  Object.assign(presentationWorkArea, { x: 0, y: 0, width: 1920, height: 1080 })
+  Object.assign(cursorScreenPoint, { x: 1400, y: 300 })
+  Object.assign(officeBounds, { x: 1180, y: 120, width: 1200, height: 800 })
   // 讲解形态钉在 ai：这套 e2e 考察的是"逐段先向模型要一段讲解"的既有链路（换段、插话、
   // 续讲、进度落盘、部分完成都建立在这条链上）。产品默认已经改成 source（照原文念稿），
   // 而那不是这批用例的对象 —— 显式声明模式，免得将来默认值一动就整片红。
@@ -496,6 +595,7 @@ beforeEach(async () => {
   await invoke('save-settings', { meetingDocumentAutoApprove: false, docSpeechMode: 'ai', memberHandover: false })
 })
 afterEach(async () => {
+  await releaseAsr()
   await prompt('结束讲解')
   for (const chat of chats) chat.resolve({ ok: false, error: '测试收尾' })
   await nextTurn()
@@ -599,7 +699,7 @@ const meetingConsent = {
 
 async function finishAudioMeeting(meetingId: string): Promise<void> {
   // 空听写不会调用识别器；确保失败断言也不会把主进程的听写状态留给下一个测试。
-  await invoke('asr-transcribe', '')
+  await releaseAsr()
   const state = await invoke<{ meetingId: string | null }>('meeting-state')
   if (state.meetingId === meetingId) {
     await invoke('meeting-stop', meetingId)
@@ -650,20 +750,25 @@ test('插话切换听写的真实 IPC 不撤销会议订阅，听写结束后会
     await nextTurn()
     await wiring.play()
     for (let i = 0; i < 40; i++) wiring.pump(0.01)
+    const framesBeforeHandover = meetingFrames
     for (let i = 0; i < 12 && wiring.handovers.length === 0; i++) wiring.pump(0.1)
     assert.equal(wiring.handovers.length, 1, '实际插话检测必须将交接通知主进程')
-    const granted = await invoke<{ ok: boolean; error?: string }>('asr-begin', { bargeIn: true })
+    assert.ok(meetingFrames > framesBeforeHandover, '交接检出前会议持续收到帧')
+    const granted = await beginAsr({ bargeIn: true })
     assert.equal(granted.ok, true, granted.error)
+    assert.ok(granted.requestId, 'asr-begin 必须返回本次听写 requestId')
     assert.equal(wiring.capture.isGranted('meeting', meetingId), true, '听写不能撤销会议令牌')
     assert.deepEqual(receipts, [], '会议订阅不能因为交接收到 revoked 回执')
     assert.equal(wiring.capture.isGranted('dictation'), true)
     const dictation = await wiring.capture.subscribe({ kind: 'dictation', onFrame() {} })
     assert.ok((wiring.handovers[0]()?.frames.length ?? 0) > 0, '听写应取得插话预滚动帧')
     wiring.pump()
+    const framesDuringDictation = meetingFrames
+    assert.ok(framesDuringDictation > framesBeforeHandover, '听写交接期间会议仍收到帧')
     dictation.close()
-    await invoke('asr-transcribe', '')
+    await transcribeAsr(granted.requestId!)
     wiring.pump()
-    assert.ok(meetingFrames >= 53, '交接前、听写中及听写后都收到帧')
+    assert.ok(meetingFrames > framesDuringDictation, '听写结束后会议继续收到帧')
     assert.deepEqual(receipts, [])
   } finally {
     if (meetingId) await finishAudioMeeting(meetingId)
@@ -712,14 +817,55 @@ test('听写取消发生在取走预滚动之前时，旧交接必须立即失�
     for (let i = 0; i < 40; i++) wiring.pump(0.01)
     for (let i = 0; i < 12 && wiring.handovers.length === 0; i++) wiring.pump(0.1)
     assert.equal(wiring.handovers.length, 1)
-    assert.equal((await invoke<{ ok: boolean }>('asr-begin', { bargeIn: true })).ok, true)
-    await invoke('asr-transcribe', '')
+    const granted = await beginAsr({ bargeIn: true })
+    assert.equal(granted.ok, true)
+    assert.ok(granted.requestId)
+    await transcribeAsr(granted.requestId)
     assert.equal(wiring.handovers[0]() === null, true, '已取消的听写不能再取出旧预滚动')
     assert.deepEqual(wiring.capture.snapshot().consumers, ['meeting'])
     assert.equal(wiring.capture.isGranted('meeting', meetingId), true)
   } finally {
     if (meetingId) await finishAudioMeeting(meetingId)
     wiring.dispose()
+  }
+})
+
+test('旧 ASR requestId 的流式喂数、收尾和迟到转写均失效，不释放新请求', async () => {
+  const oldRequest = await beginAsr({ bargeIn: true })
+  assert.equal(oldRequest.ok, true, oldRequest.error)
+  assert.ok(oldRequest.requestId)
+  const pendingOld = deferred<FakeAsrResult>()
+  fakeTranscribeWav = () => pendingOld.promise
+  const wav = Buffer.from('隔离音频').toString('base64')
+  const lateOld = transcribeAsr(oldRequest.requestId, wav)
+  try {
+    await nextTurn()
+    // 先结束旧听写并归还设备，再开始新请求；旧转写仍可能迟到。
+    await invoke('asr-stream-stop', oldRequest.requestId)
+    const newRequest = await beginAsr({ bargeIn: true })
+    assert.equal(newRequest.ok, true, newRequest.error)
+    assert.ok(newRequest.requestId)
+    assert.notEqual(newRequest.requestId, oldRequest.requestId)
+
+    const staleFeed = await invoke<{ text: string; stale?: boolean }>('asr-stream-feed', oldRequest.requestId, wav)
+    assert.deepEqual(staleFeed, { text: '', stale: true })
+    const staleStop = await invoke<{ ok: boolean; text: string; stale?: boolean }>('asr-stream-stop', oldRequest.requestId)
+    assert.deepEqual(staleStop, { ok: false, text: '', stale: true })
+    const staleTranscribe = await transcribeAsr(oldRequest.requestId, wav)
+    assert.equal(staleTranscribe.ok, false)
+    assert.equal(staleTranscribe.stale, true)
+    assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).dictation, true, '旧请求收尾不能释放新请求')
+
+    pendingOld.resolve({ ok: true, text: '旧请求的迟到结果' })
+    assert.equal((await lateOld).text, '旧请求的迟到结果')
+    assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).dictation, true, '迟到旧转写不能释放新请求')
+    await transcribeAsr(newRequest.requestId)
+    assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).dictation, false, '新请求自身收尾后才释放设备')
+  } finally {
+    pendingOld.resolve({ ok: false, error: '测试收尾' })
+    await lateOld
+    await releaseAsr()
+    fakeTranscribeWav = defaultFakeTranscribeWav
   }
 })
 
@@ -1263,7 +1409,7 @@ test('Markdown 讲解打开包含完整原文的阅读窗口，逐段讲解时�
   finishSentence()
 })
 
-test('独立讲解的插话可交接听写、识别并发送，回答播完后才续讲', async () => {
+test('独立讲解的插话可交接听写、识别并发送，回答结束后等待明确指令才续讲', async () => {
   const wiring = meetingAudioWiring()
   try {
     confirmMeetingPresentation = async () => ({ response: 0 })
@@ -1277,8 +1423,9 @@ test('独立讲解的插话可交接听写、识别并发送，回答播完后�
     for (let i = 0; i < 40; i++) wiring.pump(0.01)
     for (let i = 0; i < 12 && wiring.handovers.length === 0; i++) wiring.pump(0.1)
     assert.equal(wiring.handovers.length, 1)
-    const granted = await invoke<{ ok: boolean; direct?: boolean }>('asr-begin', { bargeIn: true })
-    assert.equal(granted.ok, true)
+    const granted = await beginAsr({ bargeIn: true })
+    assert.equal(granted.ok, true, granted.error)
+    assert.ok(granted.requestId, 'asr-begin 必须返回本次听写 requestId')
     // 口令门禁：讲解中也要先听到"停一下/等一下"这类明确口令才停下并进入提问窗口；
     // 旁人低声讨论不会被当成提问（产品要求：一边播报一边提问不符合人的交互）。
     assert.equal(granted.direct, false)
@@ -1290,8 +1437,8 @@ test('独立讲解的插话可交接听写、识别并发送，回答播完后�
     await new Promise(resolve => setTimeout(resolve, 1500))
     assert.equal(narrator.isSpeaking(), false, '识别过程中不能抢先续讲')
     fakeAsrText = '停一下，测试会议转写'
-    const recognized = await invoke<{ ok: boolean; text?: string }>('asr-transcribe', Buffer.from('隔离音频').toString('base64'))
-    assert.equal(recognized.ok, true)
+    const recognized = await transcribeAsr(granted.requestId!, Buffer.from('隔离音频').toString('base64'))
+    assert.equal(recognized.ok, true, recognized.error)
     // 渲染层把口令剥掉后再发问；这里模拟它交给会话的那一句。
     const asking = prompt('测试会议转写', true)
     const question = await chatAt(0)
@@ -1301,14 +1448,15 @@ test('独立讲解的插话可交接听写、识别并发送，回答播完后�
     assert.equal((await asking).ok, true)
     const beforeAnswer = narrator.requests.length
     assert.equal(finishSentence(), '隔离回答。')
-    // 答完不自动续讲：先反问一句（ephemeral，不进会话），再等 5 秒窗口。
-    await until(() => narrator.requests.length > beforeAnswer, '答完先反问一句')
-    assert.equal(narrator.requests.at(-1)!.text, '还有其他问题吗？')
-    assert.equal(narrator.requests.at(-1)!.ephemeral, true, '反问不得进会话/记忆/纪要')
-    finishSentence()
-    await new Promise(resolve => setTimeout(resolve, 5600))
+    assertQaWaiting('隔离回答。')
+    assert.equal(narrator.requests.length, beforeAnswer, '回答结束后不自动反问或续讲')
+    // 超过旧 5 秒窗口也不得自行恢复；现在只有明确指令或渲染层 timeout 能接手。
+    await new Promise(resolve => setTimeout(resolve, 6100))
+    assert.equal(narrator.requests.length, beforeAnswer)
+    assert.equal(playing, null)
+    assert.equal((await prompt('继续讲解', true)).ok, true)
     await answer(await chatAt(1), '继续原来的文档。')
-    assert.ok(playing, '窗口结束（没人再问）后续讲')
+    assert.ok(playing, '本人明确说继续讲解后才恢复')
   } finally { wiring.dispose(); fakeAsrText = '测试会议转写' }
 })
 
@@ -1779,7 +1927,7 @@ test('会议讲解中被评委要求“直接开始下一段”时，桌面端�
   } finally { await finishAudioMeeting(prepared.meetingId) }
 })
 
-test('会议讲解中插话先停播，回答结束后从未播完的原句续讲，录音不中断', async () => {
+test('会议讲解中插话先停播，回答结束后保留问答框，明确继续才从未播完的原句续讲', async () => {
   const prepared = await prepareMeetingPresentation('准备插话会议')
   try {
     bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
@@ -1791,7 +1939,7 @@ test('会议讲解中插话先停播，回答结束后从未播完的原句续�
     send('barge-in-detected')
     await nextTurn()
     assert.equal(narrator.isSpeaking(), true, '只检出人声不能停讲解')
-    // 识别出“停一下”后停这一句；带问题继续，回答结束从原句续讲。
+    // 识别出“停一下”后停这一句；回答结束后仍保留问答框，等待明确指令。
     send('speech-stop', true)
     await nextTurn()
     assert.equal(narrator.isSpeaking(), false)
@@ -1801,12 +1949,11 @@ test('会议讲解中插话先停播，回答结束后从未播完的原句续�
     assert.equal((await asking).ok, true)
     const beforeAnswer = narrator.requests.length
     assert.equal(finishSentence(), '只读可以避免误改原件。')
-    // 答完先反问一句（ephemeral），再等 5 秒窗口；没人再说话就到点从原句续讲。
-    await until(() => narrator.requests.length > beforeAnswer, '答完先反问一句')
-    assert.equal(narrator.requests.at(-1)!.text, '还有其他问题吗？')
-    assert.equal(narrator.requests.at(-1)!.ephemeral, true, '反问不得进会话/记忆/纪要')
-    assert.equal(finishSentence(), '还有其他问题吗？')
-    await new Promise(resolve => setTimeout(resolve, 5600))
+    assertQaWaiting('只读可以避免误改原件。')
+    assert.equal(narrator.requests.length, beforeAnswer, '回答结束不自动反问或续讲')
+    assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, true, '回答结束后仍保留插话授权')
+    assert.equal((await prompt('继续讲解', true)).ok, true)
+    await until(() => narrator.requests.at(-1)?.fromIndex === 1, '明确继续后从原句恢复')
     assert.equal(narrator.requests.at(-1)?.fromIndex, 1, '只能从尚未完整播完的句子继续')
     assert.equal(finishSentence(), '再解释目录边界。')
     assert.equal(finishSentence(), '最后补充撤销方式。')
@@ -2697,7 +2844,7 @@ test('讲解暂停后又打断了一次回答：一句“继续”不替用户�
   assert.ok(playing, '明确说继续讲解后从原句接着讲')
 })
 
-test('评委插话：检出人声不停，明确口令才打断；回答播完后自动接着讲', async () => {
+test('评委插话：检出人声不停，明确口令才打断；回答结束后保留问答框并等待明确指令', async () => {
   await answer(await startExplanation())
   assert.equal(finishSentence(), '先说明授权范围。')
   // 第 2 段正在播：讲解场景下主进程据此开插话监听
@@ -2705,7 +2852,7 @@ test('评委插话：检出人声不停，明确口令才打断；回答播完�
   send('barge-in-detected')
   await nextTurn()
   assert.ok(narrator.isSpeaking(), '只检出人声、还没听到明确口令时不能停讲解')
-  // 命中“停一下，问题…”：停这一句，但保留自动续讲。
+  // 命中“停一下，问题…”：停这一句，但保留讲解成员与插话授权。
   send('speech-stop', true)
   await nextTurn()
   assert.equal(narrator.isSpeaking(), false, '明确口令后才停掉正在播的讲解')
@@ -2719,20 +2866,126 @@ test('评委插话：检出人声不停，明确口令才打断；回答播完�
   assert.equal((await asking).ok, true)
   assert.equal(narrator.requests.length, before + 2, '先"稍等我想一下"，再播回答')
   assert.equal(finishSentence(), '只读是为了避免误改原始资料。')
-
-  // 答完不自动接着讲：先反问一句「还有其他问题吗？」（ephemeral，不进会话），
-  // 再等 5 秒窗口；没人再说话才继续原讲解。
-  await until(() => narrator.requests.length > before + 2, '答完先反问一句')
-  assert.equal(narrator.requests.at(-1)!.text, '还有其他问题吗？')
-  assert.equal(narrator.requests.at(-1)!.ephemeral, true, '反问不得进会话/记忆/纪要')
-  assert.equal(finishSentence(), '还有其他问题吗？')
-  await new Promise(resolve => setTimeout(resolve, 5600))
+  assertQaWaiting('只读是为了避免误改原始资料。')
+  const afterAnswer = narrator.requests.length
   await nextTurn()
-  assert.equal(narrator.requests.length, before + 4, '窗口结束自动继续原讲解')
-  assert.match(narrator.requests.at(-1)!.utteranceId, /^doc:/, '续讲的是原文档，不是新问题')
+  assert.equal(narrator.requests.length, afterAnswer, '答完不自动反问或续讲')
+  assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, true, '回答结束后插话授权仍在')
+
+  // 只有本人明确说“继续”才恢复，且这句指令不发给模型。
+  const chatsBefore = chats.length
+  assert.equal((await prompt('继续', true)).ok, true)
+  assert.equal(chats.length, chatsBefore, '"继续"是给讲解链的指令，不该发给模型')
+  await until(() => narrator.requests.at(-1)?.utteranceId.startsWith('doc:') === true, '明确继续后恢复原文档')
+  assert.equal(narrator.requests.at(-1)?.fromIndex, 1, '从原句未播完的位置继续')
   finishSentence()
   send('speech-stop')
   await nextTurn()
+})
+
+test('问答框手动收起只改可见性，不恢复讲解且仍保留回答后的插话授权', async () => {
+  await answer(await startExplanation())
+  assert.equal(finishSentence(), '先说明授权范围。')
+  send('barge-in-detected')
+  await nextTurn()
+  send('speech-stop', true)
+  await nextTurn()
+  const asking = prompt('这个目录为什么只读？', true)
+  await answer(await chatAt(1), '只读是为了避免误改原始资料。')
+  assert.equal((await asking).ok, true)
+  assert.equal(finishSentence(), '只读是为了避免误改原始资料。')
+  assertQaWaiting('只读是为了避免误改原始资料。')
+  const requests = narrator.requests.length
+
+  send('doc-qa-dismiss')
+  await nextTurn()
+  const dismissed = qaState()
+  assert.equal(dismissed.visible, false)
+  assert.equal(dismissed.status, 'idle')
+  assert.equal(dismissed.answerWindowOpen, true, '手动收起不能关闭回答后的等待窗口')
+  assert.equal(dismissed.turns.at(-1)?.answer, '只读是为了避免误改原始资料。')
+  assert.equal(narrator.requests.length, requests, '收起问答框不能触发讲解')
+  assert.equal(narrator.isSpeaking(), false)
+  assert.equal(playing, null)
+  assert.equal(outline().active, true, '讲解成员仍在场')
+  assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, true, '收起画面后仍等待语音指令')
+
+  assert.equal((await prompt('继续讲解', true)).ok, true)
+  await until(() => narrator.requests.at(-1)?.fromIndex === 1, '明确继续后恢复原句')
+  finishSentence()
+  send('speech-stop')
+  await nextTurn()
+})
+
+test('“停一下”无人提问由渲染层 6 秒窗口发起 doc-resume timeout，主进程据此恢复', async () => {
+  assert.equal(DOC_QUESTION_WINDOW_MS, 6_000, '提问窗口时长由渲染层统一常量负责')
+  await answer(await startExplanation())
+  assert.equal(finishSentence(), '先说明授权范围。')
+  send('speech-stop', true)
+  await nextTurn()
+  const requests = narrator.requests.length
+  assert.equal(playing, null)
+  assert.equal(narrator.isSpeaking(), false)
+
+  // 模拟渲染层提问窗口到期；主进程自身不提前自动续讲，只认 timeout IPC。
+  const resumed = await invoke<{ ok: boolean; error?: string }>('doc-resume', 'timeout')
+  assert.equal(resumed.ok, true, resumed.error)
+  await until(() => playing !== null, 'timeout 先播出恢复确认短句')
+  // 每条确认音频的完成回调都要让出事件循环，避免下一句尚未写入传输就继续收尾。
+  while (playing && DOC_ACK_TEXTS.has(playingText())) {
+    finishSentence(true)
+    await until(() => playing !== null, '确认短句完成后写入下一句音频')
+  }
+  await until(() => narrator.requests.at(-1)?.fromIndex === 1, 'timeout 后从未播完的原句恢复')
+  assert.ok(narrator.requests.length > requests)
+  assert.match(narrator.requests.at(-1)!.utteranceId, /^doc:/)
+  assert.equal(finishSentence(), '再解释目录边界。')
+  send('speech-stop')
+  await nextTurn()
+})
+
+test('演讲视口按 sessionId 缓存，内置窗口移动缩放和隐藏后台只抬层级不追站位', async () => {
+  const file = path.join(authorized, '视口缓存.md')
+  writeFileSync(file, '# 第一节\n第一节内容。\n\n# 第二节\n第二节内容。\n', 'utf8')
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true)).ok, true)
+    for (let i = 0; i < 100 && !playing; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok(playing)
+    const firstSessionId = outline().sessionId
+    const firstViewport = outline().presentationViewport
+    assert.deepEqual(firstViewport, { x: -320, y: -180, width: 1920, height: 1080 })
+    const requests = narrator.requests.length
+    const moveTopCalls = stage.moveTopCalls
+    const sections = [...readingViews.at(-1)!.sections]
+    const prelude = playingText()
+
+    officeView.move({ x: 1400, y: 200 })
+    assert.equal(stage.moveTopCalls, moveTopCalls + 1, '移动后通过 onShown 抬桌宠层级')
+    assert.deepEqual(outline().presentationViewport, firstViewport, '同一演讲会话移动窗口不重算站位')
+    officeView.resize({ width: 1400, height: 900 })
+    assert.equal(stage.moveTopCalls, moveTopCalls + 2, '缩放后同样只抬层级')
+    assert.deepEqual(outline().presentationViewport, firstViewport)
+    assert.deepEqual(readingViews.at(-1)!.sections, sections, 'onShown 不触发段落跳转')
+    assert.equal(narrator.requests.length, requests, 'onShown 不触发讲解')
+    assert.equal(playingText(), prelude, '窗口移动缩放不应改动正在播出的内容')
+
+    const showInactiveCalls = stage.showInactiveCalls
+    stage.hide()
+    officeView.simulateShown()
+    assert.equal(stage.showInactiveCalls, showInactiveCalls + 1, '后台桌宠被演讲窗口重新压住时仅被动显示')
+    assert.equal(stage.isVisible(), true)
+    assert.deepEqual(outline().presentationViewport, firstViewport)
+
+    await prompt('结束讲解')
+    Object.assign(officeBounds, { x: 1900, y: 150, width: 1500, height: 950 })
+    Object.assign(presentationWorkArea, { x: 100, y: 50, width: 1600, height: 900 })
+    stage.setBounds({ x: 400, y: 200 })
+    assert.equal((await invoke('doc-explain', file, 0, true)).ok, true)
+    const secondSessionId = outline().sessionId
+    assert.notEqual(secondSessionId, firstSessionId, '重新开讲必须是新演讲会话')
+    assert.deepEqual(outline().presentationViewport, { x: -300, y: -150, width: 1600, height: 900 }, '新 sessionId 才重新锁定视口')
+    await prompt('结束讲解')
+  } finally { rmSync(file, { force: true }) }
 })
 
 test('没点名成员时，讲解与追问自动交给会议+文档子助理', async () => {
@@ -2967,7 +3220,7 @@ test('原文朗读模式：纯代码段（正文为空）也要念一句跳过�
   }
 })
 
-test('反问窗口里明确说「继续」：立刻续讲，且这句话不发给模型', async () => {
+test('回答结束后明确说「继续」：立刻续讲，且这句话不发给模型', async () => {
   await answer(await startExplanation())
   assert.equal(finishSentence(), '先说明授权范围。')
   // 第 2 段正在播时插话打断。
@@ -2980,16 +3233,15 @@ test('反问窗口里明确说「继续」：立刻续讲，且这句话不发�
   await answer(question, '只读是为了避免误改原始资料。')
   assert.equal((await asking).ok, true)
   assert.equal(finishSentence(), '只读是为了避免误改原始资料。')
-  await until(() => narrator.requests.at(-1)?.text === '还有其他问题吗？', '答完先反问一句')
-  assert.equal(finishSentence(), '还有其他问题吗？', '反问念完才开始算 5 秒')
+  assertQaWaiting('只读是为了避免误改原始资料。')
 
-  // 窗口刚开就明确说"继续"：必须立刻续讲，不等满 5 秒。
+  // 回答结束后没有自动倒计时；明确说"继续"才立刻续讲。
   const chatsBefore = chats.length
   const reply = await prompt('继续', true)
   assert.equal(reply.ok, true)
   assert.equal(chats.length, chatsBefore, '"继续"是给讲解链的指令，不该发给模型')
-  await until(() => narrator.requests.at(-1)!.utteranceId.startsWith('doc:'), '立刻续讲')
-  assert.equal(narrator.requests.at(-1)!.utteranceId.startsWith('doc:'), true)
+  await until(() => narrator.requests.at(-1)?.utteranceId.startsWith('doc:') === true, '立刻续讲')
+  assert.equal(narrator.requests.at(-1)?.fromIndex, 1)
   finishSentence()
   send('speech-stop')
   await nextTurn()

@@ -67,8 +67,11 @@ class FakeWindow {
   async loadFile(file: string) { (this.webContents.mainFrame as { url: string }).url = pathToFileURL(file).href }
   isDestroyed() { return this.destroyed }
   isVisible() { return this.visible }
+  getBounds() { return { x: 1920, y: 0, width: 1200, height: 800 } }
   show() { this.visible = true }
   showInactive() { this.visible = true }
+  maximize() {}
+  focus() {}
   close() {
     if (this.destroyed) return
     this.destroyed = true
@@ -337,11 +340,12 @@ test('阅读视图窗口：IPC 只认登记窗口；凭令牌取字节；篡改�
   const { file, library, outside, root, setRoots } = await fixture(t)
   const pagePath = path.join(root, '..', 'doc-view.html')
   const host: Array<Record<string, unknown>> = []
+  let shown = 0
   const controller = createDocViewController({
     library,
     subscribePlayback: () => () => {},
     onHostEvent: event => host.push(event as never),
-    windowOptions: { pagePath, preloadPath: path.join(root, '..', 'doc-view.cjs') },
+    windowOptions: { pagePath, preloadPath: path.join(root, '..', 'doc-view.cjs'), onShown: () => { shown++ } },
   })
   controller.registerIpc()
   t.after(() => controller.dispose())
@@ -355,6 +359,11 @@ test('阅读视图窗口：IPC 只认登记窗口；凭令牌取字节；篡改�
   assert.equal(prefs.nodeIntegration, false)
   assert.equal(prefs.partition, view.DOC_VIEW_PARTITION)
   assert.deepEqual(win.blocked, ['https://example.com/a.js', 'ws://127.0.0.1/x'], '分区内网络请求一律取消')
+  assert.deepEqual((controller.target as InstanceType<typeof PdfViewWindow>).bounds(), { x: 1920, y: 0, width: 1200, height: 800 })
+  for (const callback of win.events.get('ready-to-show') ?? []) callback()
+  assert.ok(shown >= 1, '窗口显示后通知主进程抬高舞台')
+  for (const event of ['move', 'resize']) for (const callback of win.events.get(event) ?? []) callback()
+  assert.ok(shown >= 3, '窗口移动或缩放后仍只通知抬高，不改变演讲座位')
 
   const invoke = (channel: string, event: unknown, ...args: unknown[]) => handlers.get(channel)!(event, ...args) as Promise<never>
   const descriptor = await invoke(DOC_VIEW_CHANNELS.session, win.event()) as DocViewDescriptor

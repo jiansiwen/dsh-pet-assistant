@@ -10,6 +10,8 @@ export const CONTINUOUS_VOICE_MAX_ROUNDS = 10
  * 在用户已经走开时一直开着麦克风。静默到达这个时长即结束整场连续对话。
  */
 export const CONTINUOUS_IDLE_TIMEOUT_MS = 10_000
+/** 口令暂停后的提问等待；有效语音会重新计时，静默满 6 秒自动续讲。 */
+export const DOC_QUESTION_WINDOW_MS = 6_000
 export type VoicePhase = 'stopped' | 'waiting' | 'recording' | 'generating' | 'playing'
 export const isVoiceStop = (text: string): boolean => /^(先这样|结束对话|停止对话)[。！!，,\s]*$/u.test(text.trim())
 
@@ -22,6 +24,9 @@ export const isVoiceStop = (text: string): boolean => /^(先这样|结束对话|
  */
 export const plausibleDirectQuestion = (text: string): boolean =>
   text.replace(/[\s\p{P}\p{S}]/gu, '').length >= 3
+
+export const isNextSectionCommand = (text: string): boolean => /^(?:下一个|下一段)[，,。.！!？?、\s]*$/u.test(text.trim())
+export const isDocEndCommand = (text: string): boolean => /^(?:结束|结束讲解)[，,。.！!？?、\s]*$/u.test(text.trim())
 
 /**
  * 口令式打断：只有明确说了「停一下 / 等等 / 等一下 / 打断一下」这类词才打断朗读。

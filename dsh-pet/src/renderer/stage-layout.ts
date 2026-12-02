@@ -135,6 +135,18 @@ export function needsAttention(status: StageTaskStatus | undefined): boolean {
   return status === 'awaiting-approval' || status === 'awaiting-user'
 }
 
+/** 非总助成员是否在台上；正在讲解的成员优先于退下名单和 linger 计时。 */
+export function stageMemberVisible(
+  member: StageMember,
+  chiefId: string,
+  presenterId: string | null,
+  lingerUntil: number | undefined,
+  now: number,
+): boolean {
+  return member.assistantId !== chiefId
+    && (member.assistantId === presenterId || (lingerUntil ?? 0) > now)
+}
+
 /**
  * 命中盒相对角色定位点的外扩量。
  *
@@ -235,15 +247,25 @@ export function seatPositions(count: number, width: number, height: number): Arr
 }
 
 /**
- * 文档演讲时助理的默认站位：屏幕左下角，留出边距且贴底，避免挡住文档正文中央，
+ * 文档演讲时助理的默认站位：屏幕右下角，留出边距且贴底，避免挡住文档正文中央，
  * 头顶也留出充足空间用来弹出提问回答框。
  */
 export function presentationSeat(width: number, height: number): { x: number; y: number } {
   const maxX = Math.max(STAGE_MARGIN, width - PET_WIDTH - STAGE_MARGIN)
-  // 左下角留出 40px 边距，既不挡文档正文中央，也不误触贴边吸附。
-  const x = Math.min(STAGE_MARGIN + 40, maxX)
+  // 右下角留出 40px 边距，既不挡文档正文中央，也不误触贴边吸附。
+  const x = Math.max(STAGE_MARGIN, maxX - 40)
   const y = Math.max(STAGE_MARGIN, height - PET_WIDTH - STAGE_MARGIN)
   return { x: Math.round(x), y: Math.round(y) }
+}
+
+/** 把演讲座位落到指定显示器工作区；没有视口时退回整个透明舞台。 */
+export function presentationSeatInViewport(
+  area: { x: number; y: number; width: number; height: number } | null | undefined,
+  stage: { width: number; height: number },
+): { x: number; y: number } {
+  const viewport = area ?? { x: 0, y: 0, ...stage }
+  const seat = presentationSeat(viewport.width, viewport.height)
+  return { x: viewport.x + seat.x, y: viewport.y + seat.y }
 }
 
 /**

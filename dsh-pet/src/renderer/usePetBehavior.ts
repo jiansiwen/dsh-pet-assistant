@@ -156,6 +156,10 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
   const clampY = useCallback((v: number) => Math.min(Math.max(v, STAGE_MARGIN), window.innerHeight - PET_WIDTH - STAGE_MARGIN), [])
   const setPos = useCallback((nx: number, ny: number) => {
     const cx = clampX(nx), cy = clampY(ny)
+    // 座位被外部状态强制改变（例如开始演讲）时，旧随机/场景行走目标不能继续把它拉走。
+    targetRef.current = null
+    if (actionRef.current === 'walk') setAction('walk-stop')
+    else if (actionRef.current === 'swagger') setAction('swagger-stop')
     setX(cx)
     setY(cy)
     xRef.current = cx

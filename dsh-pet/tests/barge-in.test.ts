@@ -43,7 +43,7 @@ describe('插话检测器', () => {
   })
 
   test('短促的响动（咳嗽 / 敲桌 / 电视里一个字）不触发', () => {
-    const levels = [...residual(100), ...Array(5).fill(0.1), ...residual(100, 2), ...Array(6).fill(0.1), ...residual(100, 3)]
+    const levels = [...residual(100), ...Array(5).fill(0.1), ...residual(100, 2), ...Array(5).fill(0.1), ...residual(100, 3)]
     assert.equal(run(levels, playingFrom0).decision, null)
   })
 
@@ -55,8 +55,16 @@ describe('插话检测器', () => {
   })
 
   test('播放起始收敛期内不判定（即使很响）', () => {
-    const levels = [...Array(10).fill(0.1), ...residual(100)]
+    const levels = [...Array(4).fill(0.1), ...residual(100)]
     assert.equal(run(levels, playingFrom0).decision, null, `前 ${DEFAULT_BARGE_IN.convergeMs}ms 只学基线`)
+  })
+
+  test('句首短口令：收敛期后连续 120ms 人声立即检出，不等整句', () => {
+    const levels = [...Array(4).fill(0.01), ...Array(6).fill(0.08)]
+    const { decision, index } = run(levels, playingFrom0)
+    assert.ok(decision)
+    assert.equal(decision.onsetAtMs, 4 * FRAME_MS)
+    assert.equal(index, 4 + DEFAULT_BARGE_IN.minSpeechMs / FRAME_MS - 1)
   })
 
   test('还没开始播（等合成）不判定；句间空档过了尾音期可以判定', () => {
@@ -235,6 +243,32 @@ describe('插话管线（假采集 + 假播放）', () => {
     const result = await recording
     assert.ok(result.wav)
     assert.equal(started, 1, '一句话只报一次')
+  })
+
+  test('基线首帧立即说短口令也能开口；0.01 底噪不会被 0.005 下限误判', { timeout: 5000 }, async () => {
+    const { capture, pump } = fakeCapture(320)
+    capture.setGrants({ dictation: true })
+    let started = 0
+    const recording = recordDictation({ capture, onSpeechStart: () => { started++ } })
+    await new Promise(r => setTimeout(r, 0))
+    pump(0.08)
+    for (let i = 1; i < 6; i++) pump(0.08)
+    assert.equal(started, 1, '立即开口不能等 700ms 基线，短噪声也不算开口')
+    for (let i = 0; i < Math.ceil(END_SILENCE_MS / FRAME_MS); i++) pump(0.001)
+    assert.ok((await recording).wav)
+
+    const noisy = fakeCapture(320)
+    noisy.capture.setGrants({ dictation: true })
+    let noisyStarted = 0
+    const noisyRecording = recordDictation({ capture: noisy.capture, onSpeechStart: () => { noisyStarted++ } })
+    await new Promise(r => setTimeout(r, 0))
+    for (let i = 0; i < 35; i++) noisy.pump(0.01)
+    assert.equal(noisyStarted, 0, '常见底噪不是开口')
+    noisy.pump(0.08)
+    for (let i = 1; i < 6; i++) noisy.pump(0.08)
+    assert.equal(noisyStarted, 1)
+    for (let i = 0; i < Math.ceil(END_SILENCE_MS / FRAME_MS); i++) noisy.pump(0.001)
+    assert.ok((await noisyRecording).wav)
   })
 })
 

@@ -100,6 +100,9 @@ export class OfficeViewWindow {
   }
 
   isOpen(): boolean { return !!this.win && !this.win.isDestroyed() }
+  bounds(): { x: number; y: number; width: number; height: number } | null {
+    return this.win && !this.win.isDestroyed() ? this.win.getBounds() : null
+  }
   isShowing(path: string, fingerprint: string): boolean {
     return this.isOpen() && !!this.doc && this.doc.path === path && this.doc.fingerprint === fingerprint
   }
@@ -187,8 +190,10 @@ export class OfficeViewWindow {
     win.once('ready-to-show', () => { win.maximize(); win.show(); win.focus(); this.options.onShown?.() })
     win.on('show', () => this.options.onShown?.())
     win.on('focus', () => this.options.onShown?.())
-    win.on('enter-full-screen', () => { if (!win.isDestroyed()) win.webContents.send(OFFICE_VIEW_CHANNELS.fullscreenChanged, true) })
-    win.on('leave-full-screen', () => { if (!win.isDestroyed()) win.webContents.send(OFFICE_VIEW_CHANNELS.fullscreenChanged, false) })
+    win.on('move', () => this.options.onShown?.())
+    win.on('resize', () => this.options.onShown?.())
+    win.on('enter-full-screen', () => { if (!win.isDestroyed()) { win.webContents.send(OFFICE_VIEW_CHANNELS.fullscreenChanged, true); this.options.onShown?.() } })
+    win.on('leave-full-screen', () => { if (!win.isDestroyed()) { win.webContents.send(OFFICE_VIEW_CHANNELS.fullscreenChanged, false); this.options.onShown?.() } })
     win.on('closed', () => {
       if (this.win !== win) return
       this.win = null; this.doc = null; this.session = null

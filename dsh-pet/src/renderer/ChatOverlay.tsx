@@ -48,7 +48,7 @@ interface Props {
   /** 排队中的条数；0 或未传不显示。 */
   queuedCount?: number
   /** top = 固定头顶；auto = 按屏幕空间自动换到上/下/左/右。 */
-  dock: 'top' | 'auto'
+  dock: 'top' | 'top-strict' | 'auto'
   size: { width: number; height: number }
   onResize(size: { width: number; height: number }): void
   /** 挂靠在指定成员头顶（不传则挂在默认/选中角色头顶）；指定成员不在台上时隐藏，绝不落回总助理头顶。 */

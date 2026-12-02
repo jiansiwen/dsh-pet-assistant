@@ -414,7 +414,7 @@ test('邮件通知只有系统确认显示后才回执，失败和未知如实�
 
 test('通道清单：舞台侧注册的每一条都该在，一条不多', () => {
   const expectedOn = [
-    'mouse-state', 'exit-done', 'context-menu', 'speech-stop', 'speech-local', 'doc-ack', 'stage-set-visible', 'stage-set-focus',
+    'mouse-state', 'exit-done', 'context-menu', 'speech-stop', 'speech-local', 'doc-ack', 'doc-qa-dismiss', 'stage-set-visible', 'stage-set-focus',
     // 演示隐私模式（M5-05）：与专注、隐藏各自独立，只改"渲染哪些历史与预览"。
     'presentation-mode',
     'proactive-respond', 'overlay-state',
@@ -465,8 +465,10 @@ test('通道清单：舞台侧注册的每一条都该在，一条不多', () =>
     'office-view-fullscreen', 'office-view-close',
     // 助理设置页（渠道与邮箱）+ 邮件页：配置读写与值守结果列表，都走舞台发送方校验。
     'assistant-settings-state', 'assistant-settings-save',
+    'assistant-approval-switches-state', 'assistant-approval-switches-save',
+    'assistant-owner-memories-state', 'assistant-owner-memories-save', 'assistant-owner-memories-delete',
     'assistant-mail-state', 'assistant-mail-save', 'assistant-mail-analyses',
-    // 讲解口令打断后的 10 秒提问窗口：超时把暂停的讲解接回去；口令应答走预合成短句。
+    // 讲解口令打断后的 6 秒提问窗口：超时把暂停的讲解接回去；口令应答走预合成短句。
     'doc-resume',
     // 形象与音色工作室（底座 4.8/4.9）：工作室窗口专用通道，发送方校验只认该窗口。
     'custom-skins-list', 'asset-studio-open',

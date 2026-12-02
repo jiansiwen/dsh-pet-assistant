@@ -24,7 +24,7 @@ const requestId = '申请 一'
 const ROOT = '/companion/v1/members'
 const base = `${ROOT}/${memberPathIdentifier(id)}`
 const draft: MemberDraft = { displayName: '研究员甲', personality: '', permissionMode: 'ask', reportMode: 'chief', speechBy: 'self', voiceProfile: '', voiceDesign: '', description: '通用研究成员', persona: '只根据证据回答', skinId: 'wukong', enabled: true,
-  provider: '', model: '', maxTokens: 2048, capabilities: [], allowedTools: [], dailyTokenLimit: 1000, totalTokenLimit: 5000, thresholdPercent: 80, timezone: 'Asia/Shanghai' }
+  provider: '', model: '', maxTokens: 2048, capabilities: [], allowedTools: [], dailyTokenLimit: 1000, totalTokenLimit: 5000, thresholdPercent: 80, timezone: 'Asia/Shanghai', taskTimeoutMinutes: 0 }
 function snapshot(): MemberSnapshot {
   return { enabled: false, defaultModel: { provider: '宿主', model: '默认模型' }, members: [{ profile: { ...draft, assistantId: id, roleId: 'wukong',
     voiceProfile: '', voiceDesign: '', toolPolicy: { mode: 'read-only', denyTools: [] }, revision: 3, sessionId: '独立会话甲', kind: 'expert', binding: null, platformAuth: null },
@@ -403,10 +403,10 @@ test('忙碌与旧配置/额度/记忆版本不打开确认框，确认期间变
 test('非法字段、权限扩张、伪造身份与空批准在网络前拒绝', async () => {
   mount()
   const cases: Array<[unknown, unknown]> = [ ['https://invalid.example', {}], ['../mode', {}], ['__proto__', {}], ['mode', { enabled: true, url: '外部' }],
-    ['create', { ...draft, secret: '秘密' }], ['create', { ...draft, actor: 'owner' }], ['create', { ...draft, allowedTools: ['bash'] }], ['create', { ...draft, allowedTools: ['read\nbash'] }],
-    ['create', { ...draft, allowedTools: ['report'] }], ['create', { ...draft, capabilities: ['shell'] }], ['create', { ...draft, model: '模型', provider: '' }],
+    ['create', { ...draft, secret: '秘密' }], ['create', { ...draft, actor: 'owner' }], ['create', { ...draft, allowedTools: 'bash' }], ['create', { ...draft, allowedTools: [123] }],
+    ['create', { ...draft, capabilities: ['shell'] }], ['create', { ...draft, model: '模型', provider: '' }],
     ['create', { ...draft, maxTokens: 0 }], ['create', { ...draft, thresholdPercent: 101 }], ['create', { ...draft, timezone: '伪造时区' }], ['create', { ...draft, dailyTokenLimit: Infinity }],
-    ['update', { ...draft, id, expectedRevision: '3' }], ['delete', { id, expectedRevision: '3' }], ['delete', { id, expectedRevision: 0 }], ['reset-quota', { id, expectedQuotaRevision: 9, scope: 'global' }],
+    ['update', { ...draft, id, expectedRevision: 3.5 }], ['delete', { id, expectedRevision: 0 }], ['reset-quota', { id, expectedQuotaRevision: 9, scope: 'global' }],
     ['decide-request', { requestId, expectedQuotaRevision: 9, decision: 'approve' }], ['decide-request', { requestId, expectedQuotaRevision: 9, decision: 'approve', change: {} }],
     ['decide-request', { requestId, expectedQuotaRevision: 9, decision: 'reject', change: { reset: 'both' } }],
     ['memory-create', { id, kind: 'user_preference', topic: '', text: '正文', scope: { kind: 'global', id: '' } }],

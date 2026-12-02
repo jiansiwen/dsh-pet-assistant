@@ -29,6 +29,8 @@ import {
   clearStageHitboxes,
   hitTest,
   presentationSeat,
+  presentationSeatInViewport,
+  stageMemberVisible,
   isWorking,
   needsAttention,
   PANEL_HITBOX_KEY,
@@ -301,12 +303,28 @@ describe('多会话框命中盒隔离', () => {
     clearStageHitboxes()
   })
 
-  test('演讲默认站位在屏幕左下角且位于可视区内', () => {
+  test('演讲默认站位在屏幕右下角且位于可视区内', () => {
     const pos = presentationSeat(1920, 1080)
-    assert.equal(pos.x, 48)
+    assert.equal(pos.x, 1920 - PET_WIDTH - 48)
     assert.equal(pos.y, 1080 - PET_WIDTH - 8)
     assert.deepEqual(clampToViewport(pos, 1920, 1080), pos)
   })
+
+  test('演讲视口在另一显示器时，站位相对该屏右下角而不是桌面并集', () => {
+    const stage = { width: 3840, height: 1080 }
+    assert.deepEqual(presentationSeatInViewport({ x: 1920, y: 0, width: 1920, height: 1080 }, stage),
+      { x: 1920 + 1920 - PET_WIDTH - 48, y: 1080 - PET_WIDTH - 8 })
+    assert.deepEqual(presentationSeatInViewport(null, stage), { x: 3840 - PET_WIDTH - 48, y: 1080 - PET_WIDTH - 8 })
+  })
+})
+
+test('讲解成员即使被手动退下也必须上台，普通成员仍遵守 linger 计时', () => {
+  const chief = { assistantId: 'chief', displayName: '总助理', roleId: 'tangseng', skinId: 'panda', enabled: true }
+  const presenter = { assistantId: 'reader', displayName: '读者', roleId: 'reader', skinId: 'panda', enabled: true }
+  const hidden = { assistantId: 'hidden', displayName: '隐藏成员', roleId: 'hidden', skinId: 'panda', enabled: true }
+  assert.equal(stageMemberVisible(presenter, chief.assistantId, presenter.assistantId, 0, 1000), true)
+  assert.equal(stageMemberVisible(hidden, chief.assistantId, presenter.assistantId, 0, 1000), false)
+  assert.equal(stageMemberVisible(hidden, chief.assistantId, presenter.assistantId, 2000, 1000), true)
 })
 
 describe('皮肤与形象降级', () => {

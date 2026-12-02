@@ -41,8 +41,8 @@ export interface BargeInConfig {
 }
 
 export const DEFAULT_BARGE_IN: BargeInConfig = {
-  convergeMs: 300,
-  minSpeechMs: 200,
+  convergeMs: 80,
+  minSpeechMs: 120,
   ratio: 3,
   floorRms: 0.008,
   ceilingRms: 0.15,

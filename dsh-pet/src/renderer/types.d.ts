@@ -377,6 +377,7 @@ export type DocState =
   | {
       readonly kind: 'outline'
       readonly path: string
+      readonly sessionId: string
       readonly title: string
       readonly estMinutes: number
       readonly total: number
@@ -384,6 +385,8 @@ export type DocState =
       /** 讲解委派给的成员；null 表示总助理自己讲。 */
       readonly assistantId?: string | null
       readonly assistantName?: string
+      /** 演讲窗口所在显示器工作区（相对透明舞台）；成员演讲时钉在该视口右下角。 */
+      readonly presentationViewport?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
       /** 正在出声讲解且未讲完才为 true；讲完/暂停/停止为 false（委派成员据此下台）。 */
       readonly active?: boolean
       readonly sections: readonly DocSectionBrief[]
@@ -401,6 +404,8 @@ export interface DocQaState {
   readonly assistantId: string | null
   readonly displayName: string
   readonly status: 'running' | 'idle'
+  /** 回答结束后仍等待语音指令；手动收起问答框不会清零。 */
+  readonly answerWindowOpen: boolean
   readonly turns: readonly DocQaTurn[]
 }
 
@@ -704,7 +709,7 @@ export interface PetApi extends MemberApi, RolePresetApi {
   /** 听写第一拍：申请麦克风并开流式会话。streaming=true 时走逐帧喂数。 */
   onVoiceTurnComplete(callback: (event: import('../session-types.js').VoiceTurnCompletion) => void): () => void
   onVoiceConversationStop(callback: () => void): () => void
-  asrBegin(options?: { bargeIn?: boolean; voiceprint?: boolean }): Promise<{ ok: boolean; streaming?: boolean; direct?: boolean; error?: string }>
+  asrBegin(options?: { bargeIn?: boolean; voiceprint?: boolean }): Promise<{ ok: boolean; requestId?: string; streaming?: boolean; direct?: boolean; error?: string }>
   // ===== 共享采集 / 唤醒 / 插话（M1-02、M1-03、M1-05）=====
   onAudioGrants(callback: (grants: import('./barge-in.ts').AudioGrantsPayload) => void): () => void
   audioSync(): Promise<import('./barge-in.ts').AudioGrantsPayload>
@@ -726,11 +731,11 @@ export interface PetApi extends MemberApi, RolePresetApi {
   voiceprintEnroll(wavs: string[]): Promise<{ ok: boolean; count?: number; error?: string }>
   voiceprintClear(): Promise<{ ok: boolean; removed?: boolean; error?: string }>
   /** 流式喂数：一帧 16kHz Int16 PCM（base64），返回当前累积的识别文本（实时回显）。 */
-  asrStreamFeed(chunkBase64: string): Promise<{ text: string }>
+  asrStreamFeed(requestId: string, chunkBase64: string): Promise<{ text: string; stale?: boolean }>
   /** 流式收尾：取最终全文并归还麦克风给唤醒监听。 */
-  asrStreamStop(): Promise<{ ok: boolean; text: string }>
+  asrStreamStop(requestId: string): Promise<{ ok: boolean; text: string; stale?: boolean }>
   /** 听写第二拍：交 base64 编码的 wav 转写，顺带把麦克风还给唤醒监听。 */
-  asrTranscribe(wavBase64: string): Promise<{ ok: boolean; text?: string; error?: string }>
+  asrTranscribe(requestId: string, wavBase64: string): Promise<{ ok: boolean; text?: string; error?: string; stale?: boolean }>
   /** 听写回退：渲染层录音不可用时由主进程录音并转写。 */
   asrRecordFallback(): Promise<{ ok: boolean; text?: string; error?: string }>
   openReportDir(): Promise<{ ok: boolean }>
@@ -779,7 +784,7 @@ export interface PetApi extends MemberApi, RolePresetApi {
   /** 回执主动提醒的用户选择：好 / 不用 / 关闭提醒 / 重新打开。 */
   respondProactive(kind: 'accept' | 'decline' | 'disable' | 'enable'): void
   /** 讲解播放状态：是否在出声（界面据此显示停止按钮），以及念不出来时的原因。 */
-  onSpeechState(callback: (status: SpeechStatus) => void): void
+  onSpeechState(callback: (status: SpeechStatus) => void): () => void
   /**
    * 会话流水：正文 / 思考过程 / 工具调用 / 用户输入，**按发生顺序**推来。
    *
@@ -796,7 +801,7 @@ export interface PetApi extends MemberApi, RolePresetApi {
    * mimo 等服务在识别过程中逐字返回文本；本地识别（sherpa-onnx）走 asrStreamFeed 不经过这里。
    * 最终文本以 `asrTranscribe` 的返回值为准（到达时整体替换），增量只用于实时显示。
    */
-  onAsrDelta(callback: (delta: { text: string }) => void): void
+  onAsrDelta(callback: (delta: { requestId: string; text: string }) => void): () => void
   /** 用系统关联的应用打开一份文档。返回的 reply 是一句能直接显示的话。 */
   openDoc(path: string): Promise<DocReplyResult>
   /**

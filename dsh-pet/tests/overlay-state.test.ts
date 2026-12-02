@@ -27,6 +27,12 @@ test('固定头顶：完整可见时钉在头顶，被屏幕裁掉时改走避�
   // 贴屏幕顶部时头顶根本放不下：此时硬钉会把对话框推出屏幕，所以落到角色下方并夹回视口。
   assert.deepEqual(overlayPosition({ x: 100, y: 8 }, size, 150, viewport, 'top'), { x: 8, y: 170, side: 'below' })
 })
+test('演讲问答框严格头顶：空间不足也不换侧、不夹回，允许溢出屏幕', () => {
+  const viewport = { width: 1536, height: 864 }
+  const size = { width: 440, height: 400 }
+  assert.deepEqual(overlayPosition({ x: 100, y: 8 }, size, 150, viewport, 'top-strict'), { x: -45, y: -404, side: 'above' })
+  assert.deepEqual(overlayPosition({ x: 0, y: 400 }, size, 150, viewport, 'top-strict'), { x: -145, y: -12, side: 'above' })
+})
 test('自适应：上方放不下时换到下方，左右也不够时换到侧面', () => {
   const viewport = { width: 1536, height: 864 }
   const size = { width: 440, height: 400 }

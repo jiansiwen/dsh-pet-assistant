@@ -714,6 +714,8 @@ export interface DocViewTarget {
   /** 令当前会话的数据访问失效（文件变化、授权撤销）。视图可以保留状态说明，但不得再取到字节。 */
   invalidate(reason: 'changed' | 'unauthorized'): void
   onUserAction(listener: (action: DocViewUserAction) => void): () => void
+  /** 当前视图窗口 bounds；外部应用（WPS）没有可控窗口时可以不实现。 */
+  bounds?(): { x: number; y: number; width: number; height: number } | null
   /** 关闭视图，之后仍可再次 show。 */
   close(): void
   /** 释放全部资源，之后不可再用。 */

@@ -33,9 +33,10 @@ function fakeWps(open: ActionResult<WpsSession>) {
 function target(fake: ReturnType<typeof fakeWps>, pollMs = 60_000) {
   const notices: string[] = []
   const actions: DocViewUserAction[] = []
-  const view = new WpsViewTarget({ wps: () => fake.wps, notify: message => notices.push(message), pollMs })
+  let raised = 0
+  const view = new WpsViewTarget({ wps: () => fake.wps, notify: message => notices.push(message), pollMs, onShown: () => { raised++ } })
   view.onUserAction(action => actions.push(action))
-  return { view, notices, actions }
+  return { view, notices, actions, raised: () => raised }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -57,14 +58,16 @@ test('打开失败如实抛错；读不到页码不再算失败（走键盘翻�
 
 test('按状态机的锚点跳页，读回页码作为当前页；连续跳页串行执行', async () => {
   const fake = fakeWps({ ok: true, value: session, evidence })
-  const { view, actions } = target(fake)
+  const { view, actions, raised } = target(fake)
   await view.show(shown)
+  assert.equal(raised(), 1, 'WPS 打开后抬高舞台')
   assert.deepEqual(fake.calls, ['open:D:/授权/讲解样本.pdf'])
   view.goto(anchor(2), { highlight: true })
   view.goto(anchor(3), { highlight: true })
   await settle()
   assert.deepEqual(fake.calls.slice(1), ['sync:2', 'sync:3'])
   assert.equal(view.currentPage(), 3)
+  assert.equal(raised(), 3, '每次翻页后重新抬高舞台')
   assert.deepEqual(actions, [], '跳到的就是讲解要的页，不算用户翻页')
   view.dispose()
 })

@@ -301,6 +301,9 @@ export class PdfViewWindow implements DocViewTarget {
   currentPage(): number | null {
     return this.renderedPage
   }
+  bounds(): { x: number; y: number; width: number; height: number } | null {
+    return this.win && !this.win.isDestroyed() ? this.win.getBounds() : null
+  }
 
   invalidate(reason: 'changed' | 'unauthorized'): void {
     this.grants.revoke()
@@ -436,7 +439,7 @@ export class PdfViewWindow implements DocViewTarget {
       show: false,
       /*
         演讲窗口最大化展开在普通应用之上，但不设 alwaysOnTop —— 否则在 Windows 上会压住同为置顶的
-        桌宠舞台窗口，导致左下角讲解助理形象与头顶问答框被遮挡。显示/聚焦时再由主进程抬高舞台层。
+        桌宠舞台窗口，导致右下角讲解助理形象与头顶问答框被遮挡。显示/聚焦时再由主进程抬高舞台层。
       */
       alwaysOnTop: false,
       autoHideMenuBar: true,
@@ -482,6 +485,8 @@ export class PdfViewWindow implements DocViewTarget {
     })
     win.on('show', () => this.onShown?.())
     win.on('focus', () => this.onShown?.())
+    win.on('move', () => this.onShown?.())
+    win.on('resize', () => this.onShown?.())
     void win.loadFile(this.pagePath).catch(error => {
       console.log('[dsh-pet] 阅读视图页面加载失败:', error instanceof Error ? error.message : String(error))
       this.emit({ kind: 'error', message: '阅读视图页面加载失败' })

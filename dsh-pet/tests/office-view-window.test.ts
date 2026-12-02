@@ -7,6 +7,7 @@ let failLoad = false
 let current: FakeWindow
 class FakeWindow {
   destroyed = false
+  readonly events = new Map<string, Array<() => void>>()
   webContents = {
     mainFrame: { url: '' },
     getURL: () => this.webContents.mainFrame.url,
@@ -15,10 +16,12 @@ class FakeWindow {
   }
   constructor() { current = this }
   setMenuBarVisibility() {}
-  once() {}
-  on() {}
+  once(event: string, callback: () => void) { this.on(event, callback) }
+  on(event: string, callback: () => void) { this.events.set(event, [...(this.events.get(event) ?? []), callback]) }
   show() {}
   focus() {}
+  maximize() {}
+  getBounds() { return { x: 0, y: 0, width: 1200, height: 800 } }
   close() { this.destroyed = true }
   isDestroyed() { return this.destroyed }
   async loadFile(file: string) {
@@ -51,6 +54,18 @@ test('阅读窗口保留最新段号与受控原文读取', async () => {
     const bytes = await handlers.get('office-view-bytes')!(event, session.token, session.fingerprint)
     assert.equal(Buffer.from(bytes).toString('utf8'), '# 标题\n内容')
   } finally { view.close(); dispose() }
+})
+
+test('窗口移动、缩放和全屏切换只通知抬高舞台，bounds 可供初始站位计算', async () => {
+  let shown = 0
+  const view = new OfficeViewWindow({ ...options, onShown: () => { shown++ } })
+  assert.equal((await view.show(file)).ok, true)
+  assert.deepEqual(view.bounds(), { x: 0, y: 0, width: 1200, height: 800 })
+  for (const event of ['move', 'resize', 'enter-full-screen', 'leave-full-screen']) {
+    for (const callback of current.events.get(event) ?? []) callback()
+  }
+  assert.equal(shown, 4)
+  view.close()
 })
 
 test('阅读窗口加载失败向调用方返回错误，不冒充已打开', async () => {

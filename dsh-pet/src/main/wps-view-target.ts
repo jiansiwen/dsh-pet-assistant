@@ -28,6 +28,8 @@ export interface WpsViewTargetOptions {
   readonly wps: () => WpsController
   /** 暂停的可读原因交给主进程提示（状态机的 view-error 不带原因）。 */
   readonly notify: (message: string) => void
+  /** WPS 打开/翻页后重新抬高桌宠舞台，避免外部窗口盖住讲解人。 */
+  readonly onShown?: () => void
   readonly pollMs?: number
 }
 
@@ -62,6 +64,7 @@ export class WpsViewTarget implements DocViewTarget {
     }
     this.session = opened.value
     this.sections = target.plan.sections
+    this.options.onShown?.()
     if (opened.value.position === undefined) {
       // 窗口能用但**读不到页码**（WPS 12.x 的 Qt5 窗口没有 KxPdfView / 页码控件）。
       // 这时不放弃 WPS：翻页走键盘退路（见 win-uia.ps1 的 Goto-PageByKeyboard），
@@ -91,7 +94,7 @@ export class WpsViewTarget implements DocViewTarget {
       if (generation !== this.generation) return
       this.expected = anchor.page
       const status = await this.options.wps().syncTo(session, anchor.page, expectText)
-      if (generation === this.generation) this.apply(status)
+      if (generation === this.generation) { this.apply(status); this.options.onShown?.() }
     })
   }
 

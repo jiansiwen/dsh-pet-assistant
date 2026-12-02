@@ -6,7 +6,8 @@
  */
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { isNarrationEcho, parseInterruptPhrase, planInterruptInput, plausibleDirectQuestion, preferInterruptTranscript } from '../src/voice-conversation.ts'
+import { isDocEndCommand, isNarrationEcho, isNextSectionCommand, parseInterruptPhrase, planInterruptInput, plausibleDirectQuestion, preferInterruptTranscript } from '../src/voice-conversation.ts'
+import { DOC_QUESTION_WINDOW_MS } from '../src/voice-conversation.ts'
 
 test('讲解插话的停一下进入后续听写，口令后直接带问题时只发送问题', () => {
   assert.deepEqual(planInterruptInput('停一下', true), { action: 'listen' })
@@ -22,6 +23,14 @@ test('精修丢失明确口令时保留完整的流式口令，不补发未经�
   assert.equal(preferInterruptTranscript('暂停一下，这段什么意思？', '停一下'), '暂停一下，这段什么意思？')
   assert.equal(preferInterruptTranscript('有人在读文档', '暂停服务应该通知谁'), '有人在读文档')
   assert.equal(preferInterruptTranscript('有人在读文档', '停一下，这段什么意思？'), '有人在读文档')
+})
+
+test('口令暂停等待 6 秒；下一段与结束指令 Narrow Match，不误伤讨论', () => {
+  assert.equal(DOC_QUESTION_WINDOW_MS, 6000)
+  for (const text of ['下一段', '下一个', ' 下一段。 ']) assert.equal(isNextSectionCommand(text), true, text)
+  for (const text of ['下一段讲什么', '下一个问题', '继续']) assert.equal(isNextSectionCommand(text), false, text)
+  for (const text of ['结束', '结束讲解', ' 结束。 ']) assert.equal(isDocEndCommand(text), true, text)
+  for (const text of ['结束讨论', '结束会议', '继续']) assert.equal(isDocEndCommand(text), false, text)
 })
 
 test('直接提问的门槛：咳嗽、单字回声、被截断的口令尾巴都不打断讲解', () => {

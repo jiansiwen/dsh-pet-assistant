@@ -2537,10 +2537,8 @@ async function sendChatReply(text: string, bindingId: string, spoken: boolean, a
       bodyQueued = true
     }
     if (reply.ok && reply.reply && docAutoResume?.bindingId === bindingId) {
-      // 答完不自动接着念：先反问一句「还有其他问题吗」，再看 5 秒窗口里还有没有人说话。
-      // 是否真的续讲由 followup 窗口决定（有人还在说就等，明确说"继续"就立刻讲）。
-      const talk = docAutoResume
-      beginDocFollowup(talk, bindingId)
+      // 回答结束保留问答框，等待本人明确说“继续/下一段”；不再 5 秒自动续讲并清空内容。
+      clearDocAutoResume()
     }
     return reply
   } catch (error) {
@@ -2649,11 +2647,11 @@ let interruptedChat = false
  *
  * 授权目录每次现取：用户随时可能在面板上增删，缓存一份就等于撤销不生效。
  */
-/** 演讲窗口出现或获焦后把桌宠舞台抬到最上层：保证左下角的讲解助理和头顶问答框不被文档窗口压住。 */
+/** 演讲窗口出现或获焦后把桌宠舞台抬到最上层：保证右下角的讲解助理和头顶问答框不被文档窗口压住。 */
 function raisePetStage(): void {
   if (!win || win.isDestroyed?.()) return
-  if (typeof win.isVisible === 'function' && !win.isVisible()) return
   try {
+    if (typeof win.isVisible === 'function' && !win.isVisible() && typeof win.showInactive === 'function') win.showInactive()
     if (typeof win.setAlwaysOnTop === 'function') win.setAlwaysOnTop(true, 'screen-saver')
     if (typeof win.moveTop === 'function') win.moveTop()
   } catch { /* 个别平台不支持 moveTop 时保持 alwaysOnTop 即可 */ }
@@ -2710,7 +2708,7 @@ let wpsController: WpsController | null = null
 const wpsControl = (): WpsController => wpsController ??= createWpsController({ scriptDir: layout.scriptDir, ownerPids: [process.pid] })
 const wpsView = createDocViewController({
   library: documents, subscribePlayback: playbackTap.subscribe, onHostEvent: event => onDocViewEvent(event),
-  target: new WpsViewTarget({ wps: wpsControl, notify: message => sendToRenderer('doc-notice', message) }),
+  target: new WpsViewTarget({ wps: wpsControl, notify: message => sendToRenderer('doc-notice', message), onShown: raisePetStage }),
 })
 
 /**
@@ -3310,8 +3308,10 @@ let docQaState: {
   assistantId: string | null
   displayName: string
   status: 'running' | 'idle'
+  /** 回答已结束：即使问答框被手动收起，仍保持讲解成员在场并等待语音指令。 */
+  answerWindowOpen: boolean
   turns: DocQaTurn[]
-} = { visible: false, assistantId: null, displayName: '', status: 'idle', turns: [] }
+} = { visible: false, assistantId: null, displayName: '', status: 'idle', answerWindowOpen: false, turns: [] }
 
 function pushDocQa(): void {
   sendToRenderer('doc-qa', {
@@ -3319,13 +3319,14 @@ function pushDocQa(): void {
     assistantId: docQaState.assistantId,
     displayName: docQaState.displayName,
     status: docQaState.status,
+    answerWindowOpen: docQaState.answerWindowOpen,
     turns: docQaState.turns.map(turn => ({ ...turn })),
   })
 }
 
 function openDocQa(assistantId: string | null, question: string): void {
   const cleanQuestion = question.trim()
-  const sameAssistant = docQaState.visible && docQaState.assistantId === assistantId
+  const sameAssistant = (docQaState.visible || docQaState.answerWindowOpen) && docQaState.assistantId === assistantId
   const name = assistantId ? (memberNamesCache?.names.get(assistantId) ?? '讲解助理') : '总助理'
   const previousTurns = sameAssistant ? docQaState.turns.slice(-5) : []
   docQaState = {
@@ -3333,6 +3334,7 @@ function openDocQa(assistantId: string | null, question: string): void {
     assistantId,
     displayName: name,
     status: 'running',
+    answerWindowOpen: false,
     turns: [...previousTurns, { id: randomUUID(), question: cleanQuestion, answer: '' }],
   }
   pushDocQa()
@@ -3347,24 +3349,42 @@ function appendDocQaDelta(delta: string): void {
 }
 
 function finishDocQa(finalAnswer: string): void {
-  if (!docQaState.visible || docQaState.turns.length === 0) return
+  if (docQaState.turns.length === 0) return
   const last = docQaState.turns[docQaState.turns.length - 1]
   const text = finalAnswer.trim()
   if (text !== '') last.answer = text
-  docQaState = { ...docQaState, status: 'idle', visible: true }
+  docQaState = { ...docQaState, status: 'idle', answerWindowOpen: true }
+  pushDocQa()
+  pushDocState()
+  requestDocQaBargeIn()
+}
+
+function clearDocQa(): void {
+  if (!docQaState.visible && !docQaState.answerWindowOpen && docQaState.turns.length === 0) return
+  docQaState = { visible: false, assistantId: null, displayName: '', status: 'idle', answerWindowOpen: false, turns: [] }
+  pushDocQa()
+}
+
+/** 用户点“×”：只收起画面，不结束等待，也不恢复讲解。 */
+function dismissDocQa(): void {
+  if (!docQaState.visible) return
+  docQaState = { ...docQaState, visible: false }
   pushDocQa()
   pushDocState()
 }
 
-function clearDocQa(): void {
-  if (!docQaState.visible && docQaState.turns.length === 0) return
-  docQaState = { visible: false, assistantId: null, displayName: '', status: 'idle', turns: [] }
-  pushDocQa()
+/** 回答结束后继续保持插话监听：用户说“继续/下一段/结束”或继续提问时直接接手。 */
+function requestDocQaBargeIn(): void {
+  const talk = docTalk
+  if (talk === null || !talk.spoken || !docQaWindowOpen(talk)) return
+  const inMeeting = meetingRecorder?.getState().recording === true
+  applyAudio({ type: 'barge-in-requested', allowInMeeting: inMeeting })
 }
 
-/** 讲解人是否还在答问：刚被打断等提问、正在答追问，或答完反问后的等待窗。 */
+/** 讲解人是否还在答问：刚被打断等提问、正在答追问，或答完等待明确指令。 */
 function docQaWindowOpen(talk: DocTalk | null = docTalk): boolean {
   if (talk === null || docTalk !== talk || !talk.spoken) return false
+  if ((docQaState.visible || docQaState.answerWindowOpen) && docQaState.assistantId === talk.assistantId) return true
   if (docFollowupTalk === talk && (docFollowupPhase !== 'idle' || docFollowupState.active)) return true
   if (spokenRound !== null && spokenRound.presenter === true && !spokenRound.cancelled) return true
   return docAskWindow !== null && docAskWindow.talk === talk && Date.now() < docAskWindow.until
@@ -3496,6 +3516,7 @@ async function presentDocView(talk: DocTalk): Promise<{ ok: true } | { ok: false
     }
     presentedOfficeSessionId = talk.sessionId
     presentedSessionId = null
+    pushDocState()
     raisePetStage()
     return { ok: true }
   }
@@ -3516,6 +3537,7 @@ async function presentDocView(talk: DocTalk): Promise<{ ok: true } | { ok: false
   if (shown.ok) {
     presentedSessionId = talk.sessionId
     presentedView = view
+    pushDocState()
     raisePetStage()
     return { ok: true }
   }
@@ -3529,6 +3551,8 @@ async function presentDocView(talk: DocTalk): Promise<{ ok: true } | { ok: false
       sendToRenderer('doc-notice', `WPS 没能同步翻页（${shown.problem.message}），已改用内置阅读视图继续讲解`)
       presentedSessionId = talk.sessionId
       presentedView = docView
+      pushDocState()
+      raisePetStage()
       return { ok: true }
     }
     return { ok: false, error: `${shown.problem.message}；内置阅读视图也打不开（${fallback.problem.message}）` }
@@ -3539,6 +3563,33 @@ async function presentDocView(talk: DocTalk): Promise<{ ok: true } | { ok: false
 
 function docUtteranceId(talk: DocTalk, index: number): string {
   return `doc:${talk.sessionId}:${talk.fingerprint}:${index}`
+}
+
+/** 演讲会话首次开讲时锁定的显示工作区；窗口之后移动/缩放只抬层级，不追站位。 */
+let presentationViewportCache: { sessionId: string; viewport: { x: number; y: number; width: number; height: number } } | null = null
+
+/** 演讲窗口所在显示器的工作区，换算成相对透明舞台的坐标；外部 WPS 用光标屏兜底。 */
+function presentationViewport(talk: DocTalk): { x: number; y: number; width: number; height: number } | null {
+  if (!win || win.isDestroyed()) return null
+  if (presentationViewportCache?.sessionId === talk.sessionId) return presentationViewportCache.viewport
+  const hasPresented = presentedOfficeSessionId === talk.sessionId || presentedSessionId === talk.sessionId
+  if (!hasPresented) return null
+  const targetBounds = presentedOfficeSessionId === talk.sessionId ? officeView.bounds()
+    : presentedView?.target.bounds?.() ?? null
+  try {
+    const cursor = screen.getCursorScreenPoint()
+    const display = screen.getDisplayMatching(targetBounds ?? { ...cursor, width: 0, height: 0 })
+    const area = display.workArea
+    const stage = win.getBounds()
+    const viewport = { x: area.x - stage.x, y: area.y - stage.y, width: area.width, height: area.height }
+    presentationViewportCache = { sessionId: talk.sessionId, viewport }
+    return viewport
+  } catch {
+    const stage = win.getBounds()
+    const viewport = { x: 0, y: 0, width: stage.width, height: stage.height }
+    presentationViewportCache = { sessionId: talk.sessionId, viewport }
+    return viewport
+  }
 }
 
 /** 讲解进度投影到界面。界面只是投影，位置的真值在这里。 */
@@ -3558,13 +3609,15 @@ function pushDocState(): void {
   sendToRenderer('doc-state', {
     kind: 'outline',
     path: talk.path,
+    sessionId: talk.sessionId,
     title: talk.outline.title,
     estMinutes: talk.outline.estMinutes,
     total: talk.outline.sections.length,
     next: talk.next,
     assistantId: talk.assistantId ?? null,
     assistantName: talk.assistantId ? memberNamesCache?.names.get(talk.assistantId) ?? '' : '',
-    // 正在出声讲解、或刚被打断等待提问/正在答问/答完展示回答内容期间，讲解人都稳稳留在台上左下角，不中途退场换人。
+    presentationViewport: presentationViewport(talk),
+    // 正在出声讲解、或刚被打断等待提问/正在答问/答完展示回答内容期间，讲解人都稳稳留在台上右下角，不中途退场换人。
     active: talk.spoken && (!talk.stopped || docQaWindowOpen(talk) || docQaState.visible) && talk.next < talk.outline.sections.length,
     sections: talk.outline.sections.map((section) => ({
       index: section.index,
@@ -4081,6 +4134,7 @@ async function resumeDocTalk(spoken: boolean, ack?: readonly string[]): Promise<
   // 用户明确说"继续讲解"就是不想再等：跳过段的停留一并作废，否则他得再干等十来秒。
   clearDocSkipHold()
   clearDocQa()
+  docAskWindow = null
   talk.stopped = false
   pushDocState()
   // 续讲前先回一句预合成的"好的，我这就继续 / 没其他问题那我就继续了"（讲解人音色）；
@@ -4171,6 +4225,8 @@ async function askAboutDoc(target: string, index: number, question: string, assi
   }
   const request = new AbortController()
   if (!spoken) docRequest = request
+  // 问答框在预读前立即出现：慢预读不该让观众盯着空舞台等不到反馈。
+  if (!spoken || !bindingId) openDocQa(who ?? null, question)
   // 预读成功就走"只发问题"的独立文档会话；没预读或失败退回附当前段原文的老办法。
   const preload = docPreload !== null && docPreload.key === opened.doc.path && docPreload.assistantId === who ? docPreload : null
   const preloaded = preload === null ? false : await preload.done
@@ -4182,7 +4238,6 @@ async function askAboutDoc(target: string, index: number, question: string, assi
     ? askPromptLite(opened.doc.name, opened.doc.parsed.outline, index, question, opened.doc.path)
     : askPrompt(opened.doc.name, opened.doc.parsed.outline, index, question, opened.doc.path)
   try {
-    if (!spoken || !bindingId) openDocQa(who ?? null, question)
     const result = spoken && bindingId
       ? await sendChatReply(prompt, bindingId, true, who, undefined, false, false, undefined, docKey, true, question)
       : await bridge.chat(withInterruptedSpeech(prompt), who, request.signal, delta => appendDocQaDelta(delta), bindingId, { cancelOnAbort: true, ...(docKey === undefined ? {} : { docKey }) })
@@ -4194,6 +4249,7 @@ async function askAboutDoc(target: string, index: number, question: string, assi
       ? { ...result, reply: `${result.reply}\n\n要继续原来的讲解，可以说“继续讲解”；也可以选择其他段落或结束。` }
       : result
   } catch (error) {
+    if (!spoken || !bindingId) finishDocQa(error instanceof Error ? error.message : String(error))
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   } finally {
     if (docRequest === request) docRequest = null
@@ -4280,7 +4336,7 @@ const rendererPlayback = new RendererPlayback(
   { log: message => console.log('[dsh-pet] ' + message) },
 )
 const openTtsTransport = createSwitchingTransport<'process' | 'renderer'>(
-  () => (audioPrefs().bargeIn || (docTalk !== null && docTalk.spoken && !docTalk.stopped)
+  () => (audioPrefs().bargeIn || (docTalk !== null && docTalk.spoken && (!docTalk.stopped || docQaWindowOpen(docTalk)))
     || meetingRecorder?.getState().recording === true ? 'renderer' : 'process'),
   { process: deliver => spawnTtsEdgeWorker(deliver), renderer: rendererPlayback.open },
 )
@@ -4295,7 +4351,8 @@ function noteSpeakingForBargeIn(speaking: boolean): void {
   if (speaking) {
     if (bargeReleaseTimer) { clearTimeout(bargeReleaseTimer); bargeReleaseTimer = null }
     const inMeeting = meetingRecorder?.getState().recording === true
-    const presenting = docTalk !== null && docTalk.spoken && !docTalk.stopped
+    const talk = docTalk
+    const presenting = talk !== null && talk.spoken && (!talk.stopped || docQaWindowOpen(talk))
     // 本人明确允许讲解期间监听插话；设置页说明麦克风与识别服务的数据去向。
     if (audioPrefs().bargeIn || inMeeting || presenting) {
       applyAudio({ type: 'barge-in-requested', allowInMeeting: inMeeting })
@@ -4307,6 +4364,10 @@ function noteSpeakingForBargeIn(speaking: boolean): void {
   bargeReleaseTimer = setTimeout(() => {
     bargeReleaseTimer = null
     if (!narrator.isSpeaking()) {
+      if (docTalk !== null && docQaWindowOpen(docTalk)) {
+        requestDocQaBargeIn()
+        return
+      }
       applyAudio({ type: 'barge-in-finished' })
       // 插话监听交回麦克风后必须确保唤醒真的回来了：朗读期间它一直被插话占着，
       // 用户这时候喊"小潘同学"没反应，正是因为他们以为唤醒一直开着。
@@ -5781,8 +5842,7 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
   })
   ipcMain.on('doc-qa-dismiss', event => {
     if (!stageSender(event)) return
-    clearDocQa()
-    pushDocState()
+    dismissDocQa()
   })
 
   ipcMain.on('speech-local', (_event, text: unknown) => {
@@ -5847,13 +5907,13 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
   })
 
   /**
-   * 提问窗口超时（渲染层 10 秒内没听到问题）：把被口令暂停的讲解接回去。
+   * 提问窗口超时（渲染层 6 秒内没听到问题）：把被口令暂停的讲解接回去。
    * 只接受舞台来源；没有待续讲的讲解时如实返回失败，不凭空开讲。
    */
   ipcMain.handle('doc-resume', async (event, reason?: unknown) => {
     if (!stageSender(event)) return { ok: false, error: '请求来源无效' }
     if (docTalk === null || !docTalk.stopped) return { ok: false, error: '没有待续讲的文档讲解' }
-    // 10 秒没等到问题 / 用户说"继续"：回一句预合成短句再接着讲。
+    // 6 秒没等到问题 / 用户说"继续"：回一句预合成短句再接着讲。
     const ack = reason === 'continue' ? DOC_CONTINUE_ACKS : DOC_RESUME_ACKS
     const result = await resumeDocTalk(true, ack)
     return { ok: result.ok, error: result.error }
@@ -6167,16 +6227,22 @@ ${messages.length === 0 ? '<p>这个会话还没有可见消息。</p>' : messag
   // 保险丝：听写被授予后 120 秒没收尾就强制释放——渲染层任何 bug 都不该把麦克风
   // 永久锁死，那之后用户看到的会是每一次点击都被拒（仲裁器的"这一次听完再按"）。
   let dictationSafety: NodeJS.Timeout | null = null
-  const armDictationSafety = (): void => {
+  let activeDictationRequestId: string | null = null
+  const isCurrentDictation = (requestId: unknown): requestId is string =>
+    typeof requestId === 'string' && requestId !== '' && requestId === activeDictationRequestId
+  const armDictationSafety = (requestId: string): void => {
     if (dictationSafety) clearTimeout(dictationSafety)
     dictationSafety = setTimeout(() => {
       dictationSafety = null
+      if (!isCurrentDictation(requestId)) return
+      activeDictationRequestId = null
       streamSession = null
       applyAudio({ type: 'dictation-finished' })
     }, 120_000)
     dictationSafety.unref()
   }
-  const disarmDictationSafety = (): void => {
+  const disarmDictationSafety = (requestId?: string): void => {
+    if (requestId !== undefined && !isCurrentDictation(requestId)) return
     if (dictationSafety) {
       clearTimeout(dictationSafety)
       dictationSafety = null
@@ -6250,6 +6316,7 @@ ${messages.length === 0 ? '<p>这个会话还没有可见消息。</p>' : messag
   }
 
   ipcMain.handle('asr-begin', (event, options?: unknown) => {
+    const requestId = randomUUID()
     const request = options !== null && typeof options === 'object' ? options as { bargeIn?: unknown; voiceprint?: unknown } : {}
     const voiceprint = request.voiceprint === true
     if (voiceprint) {
@@ -6268,26 +6335,28 @@ ${messages.length === 0 ? '<p>这个会话还没有可见消息。</p>' : messag
       不符合人的交互习惯）。口令命中后的提问由渲染层在同一次听写窗口里收下。
     */
     const direct = false
-    armDictationSafety()
-    if (voiceprint) { resetStreamState(); return { ok: true, streaming: false, direct } }
+    activeDictationRequestId = requestId
+    armDictationSafety(requestId)
+    if (voiceprint) { resetStreamState(); return { ok: true, requestId, streaming: false, direct } }
     // 用户挑的自定义服务是"整段上传"的接口，没有实时部分文本：这时不开本地流式会话。
     let apiAsr: ResolvedVoiceApi | null = null
     try {
       apiAsr = voiceApiStore?.resolve('asr') ?? null
     } catch (error) {
+      if (isCurrentDictation(requestId)) activeDictationRequestId = null
+      disarmDictationSafety(requestId)
       applyAudio({ type: 'dictation-finished' })
-      disarmDictationSafety()
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
     // 流式模型装了就承诺流式链路；模型在“第一次喂音频”时再创建。这样本次 IPC 先返回，
     // 渲染层能立刻开始录音，模型加载的快慢不再决定用户开头的话能不能被采到。
     resetStreamState()
-    return { ok: true, streaming: apiAsr === null && streamingAvailable(app.getPath('userData')), direct }
+    return { ok: true, requestId, streaming: apiAsr === null && streamingAvailable(app.getPath('userData')), direct }
   })
 
   /** 流式喂数：帧 PCM 进识别器，返回当前累积文本（渲染层实时回显）。 */
-  ipcMain.handle('asr-stream-feed', (_event, chunkB64: unknown) => {
-    if (typeof chunkB64 !== 'string' || chunkB64.length === 0) return { text: '' }
+  ipcMain.handle('asr-stream-feed', (_event, requestId: unknown, chunkB64: unknown) => {
+    if (!isCurrentDictation(requestId) || typeof chunkB64 !== 'string' || chunkB64.length === 0) return { text: '', stale: true }
     if (streamSession === null) {
       if (streamInit === 'failed') return { text: '' }
       const frame = Buffer.from(chunkB64, 'base64')
@@ -6309,11 +6378,12 @@ ${messages.length === 0 ? '<p>这个会话还没有可见消息。</p>' : messag
     }
   })
 
-  ipcMain.handle('asr-stream-stop', () => {
+  ipcMain.handle('asr-stream-stop', (_event, requestId: unknown) => {
+    if (!isCurrentDictation(requestId)) return { ok: false, text: '', stale: true }
     // 若模型还在排队，这里要同步等它建好并补喂已缓存的音频；录音已经结束，只是识别收尾。
     const session = streamSession ?? (streamInit === 'pending' ? ensureStreamSession() : null)
     resetStreamState()
-    disarmDictationSafety()
+    disarmDictationSafety(requestId)
     applyAudio({ type: 'dictation-finished' })
     if (!session) return { ok: false, text: '' }
     try {
@@ -6324,29 +6394,33 @@ ${messages.length === 0 ? '<p>这个会话还没有可见消息。</p>' : messag
     }
   })
 
-  ipcMain.handle('asr-transcribe', (_event, wav: unknown) => {
+  ipcMain.handle('asr-transcribe', (_event, requestId: unknown, wav: unknown) => {
+    if (!isCurrentDictation(requestId)) return { ok: false, error: '听写请求已失效', stale: true }
+    const release = (): void => {
+      if (!isCurrentDictation(requestId)) return
+      activeDictationRequestId = null
+      disarmDictationSafety(requestId)
+      applyAudio({ type: 'dictation-finished' })
+    }
     // preload 把 wav 编成 base64 传过来（ArrayBuffer 穿不过 contextBridge）。
     if (typeof wav !== 'string' || wav.length === 0) {
-      disarmDictationSafety()
-      applyAudio({ type: 'dictation-finished' })
+      release()
       return { ok: false, error: '没有听到说话内容' }
     }
     const buffer = Buffer.from(wav, 'base64')
     if (buffer.length === 0) {
-      disarmDictationSafety()
-      applyAudio({ type: 'dictation-finished' })
+      release()
       return { ok: false, error: '没有听到说话内容' }
     }
     return transcribeDictation(
       buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
-      (text) => sendToRenderer('asr-delta', { text }),
+      (text) => { if (isCurrentDictation(requestId)) sendToRenderer('asr-delta', { requestId, text }) },
     ).then(result => {
       speechLog(`asr-transcribe ok=${result.ok} length=${result.text?.length ?? 0}`)
       return result
     }).finally(() => {
-      // 超时与正常结束都可能走到这里，仲裁器对重复收尾是幂等的。
-      disarmDictationSafety()
-      applyAudio({ type: 'dictation-finished' })
+      // 旧请求的精修迟到时不能释放新请求的麦克风。
+      release()
     })
   })
 
@@ -6357,9 +6431,11 @@ ${messages.length === 0 ? '<p>这个会话还没有可见消息。</p>' : messag
   // 这条回退就如实不可用 —— 不假装录了。主路径（渲染层 getUserMedia）在 macOS 上是通的，
   // 所以这只影响"浏览器音频接口也拿不到"的边角情况。
   ipcMain.handle('asr-record-fallback', async () => {
+    const requestId = randomUUID()
     const granted = applyAudio({ type: 'dictation-requested' })
     if (granted.denied) return { ok: false, error: granted.denied }
-    armDictationSafety()
+    activeDictationRequestId = requestId
+    armDictationSafety(requestId)
     const tmp = mkdtempSync(path.join(tmpdir(), 'dsh-dic-'))
     const wavPath = path.join(tmp, 'dictation.wav')
     try {
@@ -6377,8 +6453,10 @@ ${messages.length === 0 ? '<p>这个会话还没有可见消息。</p>' : messag
       )
     } finally {
       try { rmSync(tmp, { recursive: true, force: true }) } catch { /* 临时目录 */ }
-      disarmDictationSafety()
-      applyAudio({ type: 'dictation-finished' })
+      const current = isCurrentDictation(requestId)
+      if (current) activeDictationRequestId = null
+      disarmDictationSafety(requestId)
+      if (current) applyAudio({ type: 'dictation-finished' })
     }
   })
 

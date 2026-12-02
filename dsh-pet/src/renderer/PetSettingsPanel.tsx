@@ -210,11 +210,12 @@ export function ResidencySettings({ activity, onOpenActivity, showToast, section
         setEnrollReady(false)
         const granted = await window.petApi.asrBegin({ voiceprint: true })
         if (!granted.ok) { showToast(granted.error ?? '麦克风不可用'); return }
+        const requestId = granted.requestId ?? ''
         try {
           const { wav, error } = await recordDictation({ maxDurationMs: 4000, outputSampleRate: 16000, onReady: () => setEnrollReady(true) })
           if (!wav) { showToast(`第 ${i + 1} 段未录到：${error ?? '请检查麦克风并重试'}`); return }
           wavs.push(arrayBufferToBase64(wav))
-        } finally { await window.petApi.asrStreamStop().catch(() => undefined) }
+        } finally { await window.petApi.asrStreamStop(requestId).catch(() => undefined) }
       }
       setEnrollStep(0)
       const result = await window.petApi.voiceprintEnroll(wavs)

@@ -7,13 +7,23 @@ import { reminderMinutesToSeconds } from '../src/assistant-settings-types.ts'
 const handlers = new Map<string, (...args: unknown[]) => Promise<AssistantSettingsResult>>()
 let exposed: Record<string, (...args: unknown[]) => unknown> = {}
 const invokes: unknown[][] = []
+const ipcListeners = new Map<string, Set<(...args: unknown[]) => void>>()
 mock.module('electron', { namedExports: {
   ipcMain: {
     handle: (name: string, handler: (...args: unknown[]) => Promise<AssistantSettingsResult>) => handlers.set(name, handler),
     removeHandler: (name: string) => handlers.delete(name),
   },
   contextBridge: { exposeInMainWorld: (_name: string, api: typeof exposed) => { exposed = api } },
-  ipcRenderer: { invoke: async (...args: unknown[]) => { invokes.push(args); return { ok: true } } },
+  ipcRenderer: {
+    invoke: async (...args: unknown[]) => { invokes.push(args); return { ok: true } },
+    on: (channel: string, listener: (...args: unknown[]) => void) => {
+      const listeners = ipcListeners.get(channel) ?? new Set()
+      listeners.add(listener)
+      ipcListeners.set(channel, listeners)
+    },
+    removeListener: (channel: string, listener: (...args: unknown[]) => void) => ipcListeners.get(channel)?.delete(listener),
+    removeAllListeners: (channel: string) => ipcListeners.delete(channel),
+  },
 } })
 const { registerAssistantSettings, ASSISTANT_SETTINGS_CHANNELS } = await import('../src/main/assistant-settings.ts')
 await import('../src/preload/index.ts')
@@ -66,6 +76,24 @@ beforeEach(() => {
   requests = []
   response = { status: 200, body: snapshot() }
   request = async () => response
+})
+
+test('预加载的语音状态支持多订阅，退订只摘自己的监听', () => {
+  const first: boolean[] = []
+  const second: boolean[] = []
+  const offFirst = exposed.onSpeechState!((status: { speaking: boolean }) => first.push(status.speaking)) as () => void
+  const offSecond = exposed.onSpeechState!((status: { speaking: boolean }) => second.push(status.speaking)) as () => void
+  const emit = (speaking: boolean): void => {
+    for (const listener of ipcListeners.get('speech-state') ?? []) listener({}, { speaking })
+  }
+  emit(true)
+  assert.deepEqual(first, [true])
+  assert.deepEqual(second, [true])
+  offFirst()
+  emit(false)
+  assert.deepEqual(first, [true])
+  assert.deepEqual(second, [true, false])
+  offSecond()
 })
 
 test('预加载只暴露固定配置方法及已有任务窗口入口', async () => {
@@ -235,7 +263,8 @@ test('保存期间拒绝重复写入，完成后释放；注销后删除两条�
   assert.equal((await save('reminders', { expectedRevision: 7, repeatEverySeconds: 60 })).ok, true)
   const stale = handlers.get(ASSISTANT_SETTINGS_CHANNELS.state)!
   dispose()
-  assert.equal(handlers.size, 0)
+  assert.equal(handlers.get(ASSISTANT_SETTINGS_CHANNELS.state), undefined)
+  assert.equal(handlers.get(ASSISTANT_SETTINGS_CHANNELS.save), undefined)
   assert.equal((await stale(event())).error, 'denied')
 })
 
