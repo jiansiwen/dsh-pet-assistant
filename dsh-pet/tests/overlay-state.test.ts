@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isSessionCommand, shouldDismissOverlay, validBoxes } from '../src/main/overlay-state.ts'
+import { hitTestBoxes, isSessionCommand, shouldDismissOverlay, stageMouseInteractiveAt, validBoxes } from '../src/main/overlay-state.ts'
 import { entriesForPresentation, mergeEntries, mergeSession, overlayPosition, presentationCutoffOf } from '../src/renderer/session-view.ts'
 import type { SessionEntry, SessionSnapshot } from '../src/session-types.js'
 
@@ -61,6 +61,22 @@ test('屏幕命中区域与命令只接受有效边界输入', () => {
   assert.equal(isSessionCommand({ kind: 'prompt', bindingId: '', text: '你好' }), false)
   assert.equal(isSessionCommand({ kind: 'prompt', bindingId: 'a', text: ' ' }), false)
   assert.equal(isSessionCommand({ kind: 'unknown', bindingId: 'a' }), false)
+})
+
+test('主进程命中校准：边界算内部，空区域和外部都不接收鼠标', () => {
+  assert.equal(hitTestBoxes([box], 100, 100), true)
+  assert.equal(hitTestBoxes([box], 200, 200), true)
+  assert.equal(hitTestBoxes([box], 99, 150), false)
+  assert.equal(hitTestBoxes([box], 150, 201), false)
+  assert.equal(hitTestBoxes([], 150, 150), false)
+})
+
+test('主进程命中校准：窗口偏移正确换算，拖拽期间始终接收鼠标', () => {
+  const bounds = { x: 1000, y: 200 }
+  assert.equal(stageMouseInteractiveAt([box], { x: 1100, y: 300 }, bounds, false), true)
+  assert.equal(stageMouseInteractiveAt([box], { x: 1200, y: 400 }, bounds, false), true)
+  assert.equal(stageMouseInteractiveAt([box], { x: 1099, y: 300 }, bounds, false), false)
+  assert.equal(stageMouseInteractiveAt([box], { x: 10, y: 10 }, bounds, true), true)
 })
 const entry = (id: string, seq: number, text: string): SessionEntry => ({ id, seq, text, role: 'assistant', kind: 'text' })
 const snapshot = (bindingId: string, cursor: number, entries: SessionEntry[]): SessionSnapshot => ({

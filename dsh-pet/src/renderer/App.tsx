@@ -96,7 +96,7 @@ const STALL_RELEASE_MS = 15_000
  * 插件与宠物都是**进程内加载 + 模块缓存**，重建磁盘文件对已运行的进程毫无影响。
  * 看一眼这个标记就知道，不用再靠猜。
  */
-const UI_BUILD = '1130-speech-fix.1'
+const UI_BUILD = '1203-mouse-sync.1'
 
 /** 语音唤醒命中时的应答。角色被隐藏时这句要等舞台挂回来再补说，所以提成常量。 */
 const WAKE_GREETING = '我在呢！找我什么事？'
@@ -2264,7 +2264,7 @@ export default function App() {
     event.preventDefault()
     const { startDrag, dragMove, endDrag, poke } = behavior
     interactiveRef.current = true
-    window.petApi.mouseState(true) // 拖拽期间保持接收鼠标事件
+    window.petApi.mouseState(true, true) // 拖拽期间保持接收鼠标事件
     startDrag()
     const origin = { x: event.clientX, y: event.clientY }
     let initialized = false

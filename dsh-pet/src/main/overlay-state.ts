@@ -8,12 +8,25 @@ export function validBoxes(value: unknown): value is OverlayBox[] {
     box.x1 <= box.x2 && box.y1 <= box.y2)
 }
 
+export function hitTestBoxes(boxes: readonly OverlayBox[], x: number, y: number): boolean {
+  return boxes.some(box => x >= box.x1 && x <= box.x2 && y >= box.y1 && y <= box.y2)
+}
+
+export function stageMouseInteractiveAt(
+  boxes: readonly OverlayBox[],
+  cursor: { x: number; y: number },
+  bounds: { x: number; y: number },
+  dragging: boolean,
+): boolean {
+  return dragging || hitTestBoxes(boxes, cursor.x - bounds.x, cursor.y - bounds.y)
+}
+
 export function shouldDismissOverlay(
   state: { open: boolean; running: boolean; blocked: boolean; after: number; boxes: readonly OverlayBox[] },
   press: { x: number; y: number; time: number },
 ): boolean {
   return state.open && !state.running && !state.blocked && press.time > state.after &&
-    !state.boxes.some(box => press.x >= box.x1 && press.x <= box.x2 && press.y >= box.y1 && press.y <= box.y2)
+    !hitTestBoxes(state.boxes, press.x, press.y)
 }
 
 export function isSessionCommand(value: unknown): value is SessionCommand {

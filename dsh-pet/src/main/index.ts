@@ -114,7 +114,7 @@ import { PointerWatcher } from './pointer-watch.ts'
 import { PlayHost } from './play-host.ts'
 import { kwsWakeDeviceVerified, loginItemSpec, loopbackCapability, platformOf, playAudioSpec, recordAudioSpec, supportsGlobalPointerWatch, supportsWakeWord, supportsWpsControl, wakeEngines } from './platform.ts'
 import { resolveAppLayout } from './runtime-launch.ts'
-import { isSessionCommand, shouldDismissOverlay, validBoxes, type OverlayBox } from './overlay-state.ts'
+import { isSessionCommand, shouldDismissOverlay, stageMouseInteractiveAt, validBoxes, type OverlayBox } from './overlay-state.ts'
 import type { CancelReceipt, SessionCommand, SessionSnapshot, SessionUpdate, SessionResult } from '../session-types.ts'
 import type { SettingsPage } from '../renderer/types.js'
 import { RANDOM_CANDIDATES, DEFAULT_RANDOM_ACTIONS } from '../renderer/character-manifest.ts'
@@ -156,6 +156,9 @@ function dshHome(): string {
 
 let win: BrowserWindow | null = null
 let ignoreMouse = true
+const STAGE_MOUSE_SYNC_MS = 100
+let stageMouseDragging = false
+let stageMouseTimer: NodeJS.Timeout | null = null
 const bridge = new BridgeClient()
 let sessionState: SessionSnapshot | null = null
 let sessionRevision = 0
@@ -508,6 +511,7 @@ function createWindow(): void {
     console.error('[dsh-pet] setVisibleOnAllWorkspaces failed', error)
   }
   win.setIgnoreMouseEvents(true, { forward: true })
+  startStageMouseSync()
   // 渲染层带 [dsh-pet] 前缀的日志转发到主进程 stdout（落 launch.log），便于真机取证随机动作等调度。
   if (typeof win.webContents.on === 'function') {
     win.webContents.on('console-message', (_event: unknown, _level: unknown, message: unknown) => {
@@ -533,6 +537,7 @@ function createWindow(): void {
   void win.loadFile(path.join(here, '../renderer/index.html'))
   win.webContents.on('render-process-gone', (_event, details) => {
     console.log('[dsh-pet] renderer gone:', details.reason, details.exitCode)
+    stageMouseDragging = false
     // 透明窗口的 GPU 合成在息屏等场景偶发硬崩溃：自愈重载，避免宠物直接消失
     if (win && !win.isDestroyed() && !exitRequested) {
       setTimeout(() => {
@@ -544,7 +549,9 @@ function createWindow(): void {
     overlayOpen = false
     managementOpen = false
     overlayBoxes = []
+    stageMouseDragging = false
     setPointerWatch(false)
+    stopStageMouseSync()
     win = null
   })
 }
@@ -581,13 +588,49 @@ function applyStageVisible(visible: boolean): void {
   if (!win || win.isDestroyed()) return
   if (visible) {
     if (!win.isVisible()) win.showInactive()
+    startStageMouseSync()
   } else {
     overlayOpen = false
     managementOpen = false
     overlayBoxes = []
+    stageMouseDragging = false
     setPointerWatch(false)
+    stopStageMouseSync()
+    setStageMouseInteractive(false)
     if (win.isVisible()) win.hide()
   }
+}
+
+function setStageMouseInteractive(interactive: boolean): void {
+  if (!win || win.isDestroyed() || ignoreMouse === !interactive) return
+  ignoreMouse = !interactive
+  if (interactive) win.setIgnoreMouseEvents(false)
+  else win.setIgnoreMouseEvents(true, { forward: true })
+}
+
+/** Electron 的 forward 钩子被 Windows 超时移除后不会自报；用真实光标和命中盒低频兜底。 */
+function syncStageMouseState(): void {
+  if (!win || win.isDestroyed() || !petStageVisible || !win.isVisible()) return
+  if (!stageMouseDragging && overlayBoxes.length === 0) {
+    setStageMouseInteractive(false)
+    return
+  }
+  const cursor = screen.getCursorScreenPoint()
+  const bounds = win.getBounds()
+  setStageMouseInteractive(stageMouseInteractiveAt(overlayBoxes, cursor, bounds, stageMouseDragging))
+}
+
+function startStageMouseSync(): void {
+  if (stageMouseTimer) return
+  stageMouseTimer = setInterval(syncStageMouseState, STAGE_MOUSE_SYNC_MS)
+  stageMouseTimer.unref?.()
+  syncStageMouseState()
+}
+
+function stopStageMouseSync(): void {
+  if (!stageMouseTimer) return
+  clearInterval(stageMouseTimer)
+  stageMouseTimer = null
 }
 
 /**
@@ -2652,6 +2695,7 @@ function raisePetStage(): void {
   if (!win || win.isDestroyed?.()) return
   try {
     if (typeof win.isVisible === 'function' && !win.isVisible() && typeof win.showInactive === 'function') win.showInactive()
+    startStageMouseSync()
     if (typeof win.setAlwaysOnTop === 'function') win.setAlwaysOnTop(true, 'screen-saver')
     if (typeof win.moveTop === 'function') win.moveTop()
   } catch { /* 个别平台不支持 moveTop 时保持 alwaysOnTop 即可 */ }
@@ -5544,14 +5588,12 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
     }
   })
 
-  ipcMain.on('mouse-state', (_event, interactive: boolean) => {
-    if (!win || ignoreMouse === !interactive) return
-    ignoreMouse = !interactive
-    if (interactive) {
-      win.setIgnoreMouseEvents(false)
-    } else {
-      win.setIgnoreMouseEvents(true, { forward: true })
-    }
+  ipcMain.on('mouse-state', (_event, value: unknown) => {
+    if (!win || !value || typeof value !== 'object') return
+    const state = value as { interactive?: unknown; dragging?: unknown }
+    if (typeof state.interactive !== 'boolean') return
+    stageMouseDragging = state.dragging === true
+    setStageMouseInteractive(state.interactive)
   })
 
   ipcMain.handle('get-state', async (event, includeOperations?: unknown) => {
@@ -7003,6 +7045,7 @@ let shutdownStarted = false
 app.on('before-quit', event => {
   globalShortcut.unregisterAll()
   pointerWatcher.dispose()
+  stopStageMouseSync()
   stopWakeListener()
   // KWS 唤醒是进程内的 worker 线程：随进程退出，这里先停掉，退出过程中不再解码。
   kwsSession?.stop()

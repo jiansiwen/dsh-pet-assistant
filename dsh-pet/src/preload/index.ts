@@ -158,7 +158,7 @@ contextBridge.exposeInMainWorld('petApi', {
     ipcRenderer.invoke('first-run-download', confirmation) as Promise<FirstRunDownloadResult>,
   firstRunOpenSettings: (target: 'microphone') =>
     ipcRenderer.invoke('first-run-open-settings', target) as Promise<{ ok: boolean; error?: string }>,
-  mouseState: (interactive: boolean) => ipcRenderer.send('mouse-state', interactive),
+  mouseState: (interactive: boolean, dragging = false) => ipcRenderer.send('mouse-state', { interactive, dragging }),
   contextMenu: (target: CharacterMenuTarget) => ipcRenderer.send('context-menu', target),
   chat: (text: string, assistantId?: string, spoken?: boolean) =>
     ipcRenderer.invoke('chat-send', text, assistantId, spoken === true) as Promise<{

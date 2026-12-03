@@ -680,7 +680,7 @@ export interface PetApi extends MemberApi, RolePresetApi {
   firstRunDownload(confirmation: DownloadConfirmation): Promise<FirstRunDownloadResult>
   /** 打开系统麦克风权限设置页（URI 由主进程拼，渲染层只能指定这个目标）。 */
   firstRunOpenSettings(target: 'microphone'): Promise<{ ok: boolean; error?: string }>
-  mouseState(interactive: boolean): void
+  mouseState(interactive: boolean, dragging?: boolean): void
   /** 在某个角色上弹原生菜单（换形象、隐藏、退出）。 */
   contextMenu(target: CharacterMenuTarget): void
   /**
