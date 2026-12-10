@@ -27,6 +27,7 @@ import {
   clearStageHitboxes,
   hitTest,
   isWorking,
+  nextStageLinger,
   projectTaskStatuses,
   stageHitboxes,
   stageMemberVisible,
@@ -1004,8 +1005,11 @@ export default function App() {
    */
   const [stageTick, setStageTick] = useState(() => Date.now())
   const lingerUntil = useRef<Record<string, number>>({})
-  // 用户手动"让TA退下"的成员：不再自动上台，直到下一次真实任务/讲解活动。
+  // 用户手动"让TA退下"的成员：空闲时不再自动上台；真实工作或讲解期间仍然必须可见。
   const hiddenMembers = useRef<Set<string>>(new Set())
+  const workingMembers = useRef<Set<string>>(new Set())
+  /** 手动退下当下：压过仍在进行的旧工作，直到观察到一次空闲；之后新启动的工作才可重新上台。 */
+  const suppressedMembers = useRef<Set<string>>(new Set())
   const chiefIdRef = useRef<string | null>(null)
   chiefIdRef.current = members?.find(member => member.roleId === 'tangseng')?.assistantId ?? null
   useEffect(() => {
@@ -1015,20 +1019,21 @@ export default function App() {
   useEffect(() => {
     const now = Date.now()
     const presenter = docState.kind === 'outline' && docState.active ? docState.assistantId ?? null : null
+    const working = new Set<string>()
     for (const member of members ?? []) {
       if (member.roleId === 'tangseng') continue
-      // 手动退下的成员普通任务不自动复活；正在讲解的成员必须上台。
-      if (hiddenMembers.current.has(member.assistantId) && member.assistantId !== presenter) {
-        lingerUntil.current[member.assistantId] = 0
-        continue
-      }
-      const working = isWorking(statusByAssistant[member.assistantId])
+      const active = isWorking(statusByAssistant[member.assistantId])
         || member.assistantId === presenter
         || memberProgress[member.assistantId]?.status === 'running'
-      if (working) lingerUntil.current[member.assistantId] = Number.POSITIVE_INFINITY
-      else if (lingerUntil.current[member.assistantId] === Number.POSITIVE_INFINITY) lingerUntil.current[member.assistantId] = now + 10_000
+      if (active) working.add(member.assistantId)
+      else suppressedMembers.current.delete(member.assistantId)
+      lingerUntil.current[member.assistantId] = nextStageLinger(
+        lingerUntil.current[member.assistantId], active, hiddenMembers.current.has(member.assistantId), now,
+        suppressedMembers.current.has(member.assistantId),
+      )
     }
-  }, [members, statusByAssistant, docState, memberProgress])
+    workingMembers.current = working
+  }, [members, statusByAssistant, docState, memberProgress, stageTick])
 
   /**
    * 交接编排：总助 ↔ 成员的讲解者切换瞬间，退场者演 0.9s 退场动画再下台，
@@ -1318,11 +1323,16 @@ export default function App() {
     })
     if (event.memberStatus === 'running') {
       // 成员上台显示自己头顶的只读进度气泡；绝不切换 selectedId 或占用总助理主会话框。
-      lingerUntil.current[event.assistantId] = Number.POSITIVE_INFINITY
+      workingMembers.current.add(event.assistantId)
+      if (!suppressedMembers.current.has(event.assistantId)) {
+        lingerUntil.current[event.assistantId] = Number.POSITIVE_INFINITY
+      }
       setStageTick(Date.now())
     }
     if (event.memberStatus === 'idle') {
-      lingerUntil.current[event.assistantId] = Date.now() + 5_000
+      workingMembers.current.delete(event.assistantId)
+      suppressedMembers.current.delete(event.assistantId)
+      lingerUntil.current[event.assistantId] = hiddenMembers.current.has(event.assistantId) ? 0 : Date.now() + 5_000
       setStageTick(Date.now())
       memberProgressTimers.current[event.assistantId] = window.setTimeout(() => {
         delete memberProgressTimers.current[event.assistantId]
@@ -1420,20 +1430,22 @@ export default function App() {
     const stopStepDown = window.petApi.onMemberStepDown(assistantId => {
       if (assistantId === chiefIdRef.current) return
       hiddenMembers.current.add(assistantId)
+      suppressedMembers.current.add(assistantId)
       lingerUntil.current[assistantId] = 0
       void window.petApi.saveSettings({ stepDownMembers: [...hiddenMembers.current] })
       setStageTick(Date.now())
     })
     const stopStepUp = window.petApi.onMemberStepUp(assistantId => {
       hiddenMembers.current.delete(assistantId)
-      lingerUntil.current[assistantId] = Date.now() + 10_000
+      suppressedMembers.current.delete(assistantId)
+      lingerUntil.current[assistantId] = workingMembers.current.has(assistantId) ? Number.POSITIVE_INFINITY : Date.now() + 10_000
       void window.petApi.saveSettings({ stepDownMembers: [...hiddenMembers.current] })
       setStageTick(Date.now())
     })
     return () => { stopSettings(); stopSettingsClose(); stopDismiss(); stopError(); stopStepDown(); stopStepUp(); window.clearTimeout(toastTimer.current) }
   }, [showToast])
 
-  // 退下名单持久化：召唤/重启后读取，手动退下的成员不自动复活。
+  // 退下名单持久化：召唤/重启后读取；工作状态仍由 linger effect 统一裁决，避免异步先后顺序误伤在跑成员。
   useEffect(() => {
     void window.petApi.getState().then(state => {
       hiddenMembers.current = new Set(state.stepDownMembers ?? [])

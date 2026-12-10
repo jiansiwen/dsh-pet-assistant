@@ -135,6 +135,22 @@ export function needsAttention(status: StageTaskStatus | undefined): boolean {
   return status === 'awaiting-approval' || status === 'awaiting-user'
 }
 
+export const STAGE_LINGER_MS = 10_000
+
+/** 成员可见计时：真实工作优先于持久化退下名单；手动退下当下则压过正在进行的旧工作。 */
+export function nextStageLinger(
+  current: number | undefined,
+  working: boolean,
+  hidden: boolean,
+  now: number,
+  suppressed = false,
+): number {
+  if (suppressed) return 0
+  if (working) return Number.POSITIVE_INFINITY
+  if (hidden) return 0
+  return current === Number.POSITIVE_INFINITY ? now + STAGE_LINGER_MS : current ?? 0
+}
+
 /** 非总助成员是否在台上；正在讲解的成员优先于退下名单和 linger 计时。 */
 export function stageMemberVisible(
   member: StageMember,

@@ -33,6 +33,8 @@ import {
   stageMemberVisible,
   isWorking,
   needsAttention,
+  nextStageLinger,
+  STAGE_LINGER_MS,
   PANEL_HITBOX_KEY,
   proactiveHitboxExtra,
   PROACTIVE_BUBBLE_BOTTOM,
@@ -325,6 +327,14 @@ test('讲解成员即使被手动退下也必须上台，普通成员仍遵守 l
   assert.equal(stageMemberVisible(presenter, chief.assistantId, presenter.assistantId, 0, 1000), true)
   assert.equal(stageMemberVisible(hidden, chief.assistantId, presenter.assistantId, 0, 1000), false)
   assert.equal(stageMemberVisible(hidden, chief.assistantId, presenter.assistantId, 2000, 1000), true)
+})
+
+test('真实工作优先于持久化退下；手动退下当下压过仍在进行的旧工作', () => {
+  assert.equal(nextStageLinger(0, true, true, 1000), Number.POSITIVE_INFINITY)
+  assert.equal(nextStageLinger(Number.POSITIVE_INFINITY, true, true, 1000, true), 0)
+  assert.equal(nextStageLinger(Number.POSITIVE_INFINITY, false, true, 1000), 0)
+  assert.equal(nextStageLinger(Number.POSITIVE_INFINITY, false, false, 1000), 1000 + STAGE_LINGER_MS)
+  assert.equal(nextStageLinger(5000, false, false, 1000), 5000)
 })
 
 describe('皮肤与形象降级', () => {
