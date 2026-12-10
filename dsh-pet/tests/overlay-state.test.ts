@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { hitTestBoxes, isSessionCommand, shouldDismissOverlay, stageMouseInteractiveAt, validBoxes } from '../src/main/overlay-state.ts'
-import { entriesForPresentation, mergeEntries, mergeSession, overlayPosition, presentationCutoffOf } from '../src/renderer/session-view.ts'
+import { entriesForPresentation, mergeEntries, mergeSession, overlayPosition, presentationCutoffOf, resolveChatDock } from '../src/renderer/session-view.ts'
 import type { SessionEntry, SessionSnapshot } from '../src/session-types.js'
 
 const box = { x1: 100, y1: 100, x2: 200, y2: 200 }
@@ -32,6 +32,10 @@ test('演讲问答框严格头顶：空间不足也不换侧、不夹回，允�
   const size = { width: 440, height: 400 }
   assert.deepEqual(overlayPosition({ x: 100, y: 8 }, size, 150, viewport, 'top-strict'), { x: -45, y: -404, side: 'above' })
   assert.deepEqual(overlayPosition({ x: 0, y: 400 }, size, 150, viewport, 'top-strict'), { x: -145, y: -12, side: 'above' })
+})
+test('会话框自动避边关闭时必须走严格头顶，不能回落到自动避让', () => {
+  assert.equal(resolveChatDock('top'), 'top-strict')
+  assert.equal(resolveChatDock('auto'), 'auto')
 })
 test('自适应：上方放不下时换到下方，左右也不够时换到侧面', () => {
   const viewport = { width: 1536, height: 864 }

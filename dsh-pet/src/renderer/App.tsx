@@ -47,7 +47,7 @@ import { isSelfSpeech, rememberSelfSpeech } from './self-speech.ts'
 import { LOCAL_ACKS } from '../main/greetings.ts'
 import { approvalBanner } from './team-panel.js'
 import { operationLabels, runtimeCanStart, runtimeDetail, runtimeLabel, runtimeTone } from './runtime-status.js'
-import { presentationCutoffOf } from './session-view.js'
+import { presentationCutoffOf, resolveChatDock } from './session-view.js'
 import type { PetBehavior } from './usePetBehavior.js'
 import type { PortalPhase } from './PortalExit.js'
 import type {
@@ -2839,7 +2839,7 @@ export default function App() {
           setInput={value => { voiceRoundRef.current = false; setInput(value) }}
           onSend={() => void send(input)}
           onClose={() => setPanelOpen(false)}
-          dock={chatDock}
+          dock={resolveChatDock(chatDock)}
           size={chatSize}
           onResize={size => {
             setChatSize(size)
@@ -2935,7 +2935,7 @@ export default function App() {
               if (pending) { window.clearTimeout(pending); delete memberProgressTimers.current[memberId] }
               setMemberProgress(previous => { const next = { ...previous }; delete next[memberId]; return next })
             }}
-            dock={chatDock}
+            dock={resolveChatDock(chatDock)}
             size={{ width: Math.min(chatSize.width, 340), height: Math.min(chatSize.height, 260) }}
             onResize={() => {}}
             onCommand={async () => ({ ok: false, notice: '这是成员会话的只读投影，要派活请用总助理会话框。' })}

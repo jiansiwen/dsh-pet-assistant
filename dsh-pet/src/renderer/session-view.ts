@@ -21,6 +21,11 @@ export function mergeSession(previous: SessionSnapshot | null, update: SessionUp
 /** 会话框停靠方式：top = 固定头顶；auto = 按屏幕剩余空间在上/下/左/右里选，避开宠物。 */
 export type ChatDock = 'top' | 'top-strict' | 'auto'
 
+/** 用户关闭自动避边时必须走严格头顶；top 会在空间不足时继续避让，不符合开关语义。 */
+export function resolveChatDock(dock: 'top' | 'auto'): ChatDock {
+  return dock === 'auto' ? 'auto' : 'top-strict'
+}
+
 /** 会话框相对宠物的落位方向，供连接短线朝向使用。 */
 export type OverlaySide = 'above' | 'below' | 'left' | 'right'
 

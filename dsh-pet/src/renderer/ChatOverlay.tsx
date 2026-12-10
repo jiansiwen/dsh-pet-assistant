@@ -47,7 +47,7 @@ interface Props {
   liveTurn?: ChatDeltaView['live']
   /** 排队中的条数；0 或未传不显示。 */
   queuedCount?: number
-  /** top = 固定头顶；auto = 按屏幕空间自动换到上/下/左/右。 */
+  /** top = 优先头顶、空间不足时避让；top-strict = 始终头顶；auto = 全方向自动避让。 */
   dock: 'top' | 'top-strict' | 'auto'
   size: { width: number; height: number }
   onResize(size: { width: number; height: number }): void
