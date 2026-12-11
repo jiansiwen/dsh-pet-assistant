@@ -111,6 +111,7 @@ describe('状态到动作与角标的映射', () => {
     assert.equal(isWorking('failed'), false)
     assert.equal(isWorking('cancelled'), false)
     assert.equal(isWorking(undefined), false)
+    assert.equal(isWorking('unknown'), false, '拿不到状态不算工作证据，陈旧 unknown 不该永久钉住角色')
     for (const status of [
       'created',
       'queued',
@@ -118,7 +119,6 @@ describe('状态到动作与角标的映射', () => {
       'awaiting-approval',
       'awaiting-user',
       'review',
-      'unknown',
     ] as const) {
       assert.equal(isWorking(status), true, status)
     }

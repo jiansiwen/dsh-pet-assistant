@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -7,7 +8,7 @@ import { test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents, assembleContextFor, type Agent, type AgentFactory, type AssistantStreamFrame, type CreateAgentOptions, type ResumeAgentOptions } from '@deepseek-ai/dsh-agent'
-import type { LlmCallConfig, StreamChunk, TokenUsage, UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type LlmCallConfig, type StreamChunk, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import { ApprovalService } from '../src/approval.ts'
 import type { MemberDraft } from '../src/member-contract.ts'
@@ -1151,4 +1152,71 @@ test('成员可以单独配置任务超时（分钟），越界拒绝', async t 
   assert.equal(updated.taskTimeoutMinutes, 30, '修改后生效')
   assert.throws(() => h.store.directory.create(draft('越界成员', { taskTimeoutMinutes: 121 })), /任务超时/)
   assert.throws(() => h.store.directory.create(draft('负数成员', { taskTimeoutMinutes: -1 })), /任务超时/)
+})
+
+/** 模拟宿主侧栏 resume 出来的活会话：不经成员运行时工厂，setup 由接管现场安装。 */
+async function liveDriver(h: Awaited<ReturnType<typeof fixture>>, id: string): Promise<Driver> {
+  const driver = new Driver(h.root, id, [], () => {})
+  driver.scope = createScope(h.options.ctx, driver.agent)
+  Object.assign(driver.agent, { ctx: driver.scope.ctx })
+  return driver
+}
+
+test('侧栏直接回复：恢复时接管装好人设门禁，连续两轮不串账，会话卸载才释放', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('接管成员', { provider: '', model: '' }))
+  const id = `member-${randomUUID()}`
+  h.store.directory.setSession(member.assistantId, id)
+  const driver = await liveDriver(h, id)
+  await h.runtime.adoptSession(member.assistantId, driver.agent)
+  const prompt = await driver.prompt()
+  assert.match(prompt, /你是独立成员「接管成员」/, '人设从会话恢复时就生效，不等第一轮 pre-step')
+  assert.ok(prompt.indexOf('你是独立成员「接管成员」') < prompt.indexOf('【本成员记忆材料开始'), '成员身份占据部署人设槽，排在成员上下文段之前')
+  assert.equal((await driver.tool('bash')).isError, true, '接管期间副作用工具仍被成员门禁拦住')
+  const message = createUserMessage({ content: [{ type: 'text', text: '直接回复的问题' }], source: { kind: 'user' } })
+  driver.input = message
+  agentEvents(h.root, driver.agent).emit('agent/inbox/claimed', { message, turn: driver.turn })
+  await driver.preStep(); await driver.request(); driver.startAttempt(); driver.finish(usage(10)); driver.end('completed', '接管回复')
+  // 第二轮：常驻接管靠每轮认领重置状态，不串账、不误停线。
+  driver.closed = false
+  driver.turn++
+  const second = createUserMessage({ content: [{ type: 'text', text: '再问一句' }], source: { kind: 'user' } })
+  driver.input = second
+  agentEvents(h.root, driver.agent).emit('agent/inbox/claimed', { message: second, turn: driver.turn })
+  await driver.preStep()
+  assert.equal((await driver.request()).maxTokens, 80, '第二轮仍按成员额度改写 maxTokens')
+  driver.startAttempt(); driver.finish(usage(5)); driver.end('completed', '第二轮回复')
+  await h.runtime.releaseAdopted(driver.agent)
+  assert.equal(driver.disposeCalls, 0, '宿主活会话不被 dispose')
+  assert.equal((await driver.request()).maxTokens, 999, '卸载后不再改写成员 maxTokens')
+  assert.equal((await driver.tool('bash')).isError, false, '卸载后工具限制解除')
+  await driver.scope.dispose()
+})
+
+test('指定模型的成员直接回复：会话模型不一致就报错不跑，不 dispose 宿主会话', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('指定模型成员'))
+  const id = `member-${randomUUID()}`
+  h.store.directory.setSession(member.assistantId, id)
+  const driver = await liveDriver(h, id)
+  await h.runtime.adoptSession(member.assistantId, driver.agent)
+  const message = createUserMessage({ content: [{ type: 'text', text: '问' }], source: { kind: 'user' } })
+  driver.input = message
+  agentEvents(h.root, driver.agent).emit('agent/inbox/claimed', { message, turn: driver.turn })
+  await driver.preStep()
+  await assert.rejects(() => driver.request(), /不一致/)
+  await h.runtime.releaseAdopted(driver.agent)
+  assert.equal(driver.disposeCalls, 0)
+  await driver.scope.dispose()
+})
+
+test('成员正忙时会话接管立即拒绝，不排队不打断', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('忙碌成员', { provider: '', model: '' }))
+  const first = await h.start(member.assistantId)
+  const driver = await liveDriver(h, `member-${randomUUID()}`)
+  await assert.rejects(() => h.runtime.adoptSession(member.assistantId, driver.agent), /正在处理其他请求/)
+  await complete(first.driver)
+  await first.activation.dispose()
+  await driver.scope.dispose()
 })

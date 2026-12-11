@@ -127,6 +127,9 @@ export function actionForStatus(status: StageTaskStatus | undefined): PetAction 
 /** 任务是否把这个角色拴在工作上：不该睡觉、不该玩耍、不该走开。 */
 export function isWorking(status: StageTaskStatus | undefined): boolean {
   if (!status) return false
+  // unknown 是"拿不到状态"的兜底，不是工作证据：陈旧 unknown 任务会把角色永久钉在台上。
+  // 真实在跑的任务另有 running/queued 等状态与实时进度投影兜着，不靠 unknown 留人。
+  if (status === 'unknown') return false
   return status !== 'done' && status !== 'failed' && status !== 'cancelled'
 }
 

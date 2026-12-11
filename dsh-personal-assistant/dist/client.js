@@ -22,18 +22,18 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/index.tsx
-var client_exports = {};
-__export(client_exports, {
+// src/client/index.tsx
+var index_exports = {};
+__export(index_exports, {
   KNOWN_COMMANDS: () => KNOWN_COMMANDS,
   apply: () => apply,
   inject: () => inject,
   parsePort: () => parsePort
 });
-module.exports = __toCommonJS(client_exports);
+module.exports = __toCommonJS(index_exports);
 var import_react = require("react");
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/styles.ts
+// src/client/styles.ts
 var TOKENS = {
   /** 内容上限：再宽一行字就太长，但也不能窄成一个小框。 */
   maxWidth: "min(1200px, 100%)",
@@ -298,7 +298,7 @@ var dot = (color) => ({
 var statusRow = { display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 };
 var result = { fontSize: 12, margin: 0, minHeight: 18 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/overview.ts
+// src/client/overview.ts
 var UNAVAILABLE_PREFIX = "\u6682\u65F6\u8BFB\u4E0D\u5230";
 var PATTERNS = {
   todo: /待办\s*(\d+)/u,
@@ -315,7 +315,7 @@ function overviewValue(command, text) {
   return { value, detail: sentence, kind: "metric" };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/tabs.ts
+// src/client/tabs.ts
 var TABS = [
   { id: "todo", label: "\u5F85\u529E\u63D0\u9192", section: "workbench", description: "\u67E5\u770B\u4F18\u5148\u7EA7\u3001\u5230\u671F\u65F6\u95F4\u548C\u50AC\u529E\u63D0\u9192\u3002" },
   { id: "report", label: "\u65E5\u62A5\u5468\u62A5", section: "workbench", description: "\u67E5\u770B\u8349\u7A3F\u4E0E\u5DF2\u53D1\u5E03\u7684\u5DE5\u4F5C\u8BB0\u5F55\u3002" },
@@ -558,7 +558,7 @@ function parseSettingsSummary(text) {
   return { state: "rows", rows: columns.map((cells) => [cells[0].trim() || "\u2014", cells[1].trim() || "\u2014"]), message: null };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/config-forms.ts
+// src/client/config-forms.ts
 var SETTINGS_OPTIONS = [
   {
     key: "wake",
@@ -790,7 +790,7 @@ function optionValuesOf(rows2) {
   return values;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/pet-config.ts
+// src/client/pet-config.ts
 var PET_CONFIG_UNAVAILABLE = {
   unavailable: true,
   message: null,
@@ -892,7 +892,7 @@ function petSetCommand(change) {
   return `/assistant-pet-set ${change.kind} ${change.assistantId} ${change.value}`;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/skills-view.ts
+// src/client/skills-view.ts
 var SKILLS_UNAVAILABLE = { unavailable: true, message: null, skills: [], pending: [], unverified: [] };
 function record2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
@@ -956,7 +956,7 @@ var STATUS_LABEL = {
   retired: "\u5DF2\u9000\u5F79"
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/client/index.tsx
+// src/client/index.tsx
 var import_jsx_runtime = require("react/jsx-runtime");
 var PANEL_ID = "personal-assistant";
 var inject = ["slots", "uiSession", "remote", "remote.commands"];

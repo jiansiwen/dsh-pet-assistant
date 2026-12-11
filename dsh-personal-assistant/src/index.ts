@@ -1312,11 +1312,27 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     },
     onChange: () => bridge.notifyApprovalSnapshot(),
   })
-  // 宿主直接恢复历史时不会运行成员专用 setup。可看历史，但不能以默认总助理身份处理该会话。
+  // 宿主直接恢复历史时不会运行成员专用 setup，而提示词在回合准入时就组装（早于 pre-step），
+  // 所以必须在会话恢复（agent/created）时装好成员配置；会话卸载时释放接管。
+  ;(ctx as unknown as import('@deepseek-ai/cordis').Context).on('agent/created', async ({ agent }) => {
+    const id = String(agent.id)
+    if (!id.startsWith('member-') || memberRuntime.ownsAgent(agent)) return
+    const owner = teamStore.directory.sessionOwner(id)
+    if (!owner) return
+    try {
+      await memberRuntime.adoptSession(owner, agent)
+    } catch (cause) {
+      log(`[member] 会话 ${id} 接管失败，本轮将如实报错：${cause instanceof Error ? cause.message : String(cause)}`)
+    }
+  })
+  ;(ctx as unknown as import('@deepseek-ai/cordis').Context).on('agent/disposed', ({ agent }) => {
+    void memberRuntime.releaseAdopted(agent).catch(() => undefined)
+  })
+  // 接管失败的成员会话不允许以总助理身份代跑：如实报错，不静默降级。
   ;(ctx as unknown as import('@deepseek-ai/cordis').Context).on('agent/pre-step', async ({ agent }, next) => {
     const id = String(agent.id)
     if (id.startsWith('member-') && !memberRuntime.ownsAgent(agent) && teamStore.directory.sessionOwner(id)) {
-      throw new Error(`这是独立成员会话。请在另一个 DSH 会话执行 /assistant-member-continue ${id} 你的原话；不会在这里以总助理身份代跑。`)
+      throw new Error(`这是独立成员会话，本轮未能装上成员配置（接管失败），未跑模型；请重开该会话或从桌宠派活。会话：${id}`)
     }
     return next()
   }, { prepend: true })

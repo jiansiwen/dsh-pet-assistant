@@ -1,23 +1,23 @@
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/index.ts
+// src/index.ts
 import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync8, readFileSync as readFileSync20, statSync as statSync10, writeFileSync as writeFileSync8 } from "node:fs";
 import { randomUUID as randomUUID31 } from "node:crypto";
 import os3 from "node:os";
 import path33 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/approval.ts
+// src/approval.ts
 import { createHash as createHash3, randomUUID as randomUUID3, timingSafeEqual } from "node:crypto";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/team-domain.ts
+// src/team-domain.ts
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import path2 from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-directory.ts
+// src/member-directory.ts
 import { randomUUID } from "node:crypto";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/gate.ts
+// src/gate.ts
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
@@ -343,14 +343,14 @@ function installApprovalGate(agent, options) {
   return release;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-contract.ts
+// src/member-contract.ts
 var MEMBER_CAPABILITIES = ["wecom", "mail", "meeting", "document", "activity", "reminders", "computer", "platform"];
 var MEMBER_PERMISSION_MODES = ["ask", "auto", "full"];
 var MEMBER_REPORT_MODES = ["chief", "self"];
 var MEMBER_SPEECH_BY = ["self", "chief"];
 var MEMBER_KINDS = ["expert", "platform", "local-cli"];
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-directory.ts
+// src/member-directory.ts
 var MAX = Number.MAX_SAFE_INTEGER;
 var MEMBER_SKIN_ID = /^[a-z0-9-]{1,64}$/u;
 var MEMBER_PERSONALITY_LIMIT = 8e3;
@@ -1088,7 +1088,7 @@ var MemberDirectory = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-feedback.ts
+// src/member-feedback.ts
 import { createHash as createHash2, randomBytes } from "node:crypto";
 var REF = /汇报编号[：:\s]*([a-f0-9]{12})(?![a-f0-9])/giu;
 var EXPLICIT = /^\/(接续|新接续)\s+([a-f0-9]{12})(?:\s+([\s\S]+))?$/iu;
@@ -1173,7 +1173,7 @@ var MemberFeedback = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/team-domain.ts
+// src/team-domain.ts
 var TEAM_SCHEMA_VERSION = 17;
 function mailAnalysisOf(row) {
   return {
@@ -3402,7 +3402,7 @@ var TeamStore = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/approval.ts
+// src/approval.ts
 var TRUSTED_ACTION_TOOLS = ["apply_change", "run_verification", "review_unknown", "manage_companion_task"];
 function isTrustedActionTool(tool) {
   return TRUSTED_ACTION_TOOLS.includes(tool);
@@ -4074,7 +4074,7 @@ var ApprovalService = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/assistant-approval.ts
+// src/assistant-approval.ts
 import { createHash as createHash4, randomUUID as randomUUID4, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var BeforeEffectError = class extends Error {
 };
@@ -4210,7 +4210,7 @@ ${JSON.stringify(submission.snapshot, null, 2)}
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/approval-switches.ts
+// src/approval-switches.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync } from "node:fs";
 import path3 from "node:path";
@@ -4323,7 +4323,7 @@ var ApprovalSwitches = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/bridge.ts
+// src/bridge.ts
 import http from "node:http";
 import { randomUUID as randomUUID11, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync as mkdirSync5, readFileSync as readFileSync5, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
@@ -4332,7 +4332,7 @@ import path7 from "node:path";
 import { spawn } from "node:child_process";
 import { createUserMessage as createUserMessage3 } from "@deepseek-ai/dsh-llm";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-runtime.ts
+// src/member-runtime.ts
 import { createHash as createHash7, randomUUID as randomUUID8 } from "node:crypto";
 import { readFileSync as readFileSync4 } from "node:fs";
 import path6 from "node:path";
@@ -4340,7 +4340,7 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { SessionId } from "@deepseek-ai/dsh-session";
 import { defineTool as defineTool2 } from "@deepseek-ai/dsh-tools";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/host-agents.ts
+// src/host-agents.ts
 function hostAgentRegistry(ctx) {
   try {
     const get = ctx.get;
@@ -4372,7 +4372,7 @@ function hostLlm(ctx) {
   }
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-web.ts
+// src/member-web.ts
 function isBlockedWebHost(hostname) {
   const host = hostname.toLowerCase();
   return host === "localhost" || host === "[::1]" || host === "0.0.0.0" || host.endsWith(".local") || host.endsWith(".internal") || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
@@ -4416,7 +4416,7 @@ async function safeWebFetch(rawUrl, maxChars, signal, fetchImpl = fetch, timeout
   }
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/platform-connector.ts
+// src/platform-connector.ts
 import { createHash as createHash5, randomUUID as randomUUID6 } from "node:crypto";
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import path4 from "node:path";
@@ -4593,10 +4593,10 @@ function platformUpdateMemory(cfg, data, signal) {
   return callPlatform(cfg, "aiagent.long.term.memory", { user_id: cfg.userId, data }, signal);
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/memory.ts
+// src/memory.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/store.ts
+// src/store.ts
 import { createHash as createHash6 } from "node:crypto";
 import { mkdirSync as mkdirSync4 } from "node:fs";
 import path5 from "node:path";
@@ -4685,7 +4685,7 @@ function formatLocalTime(ms) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/memory.ts
+// src/memory.ts
 var MEMORY_KINDS = [
   /** 用户偏好：日报口径、交互习惯等长期有效的喜好。 */
   "user_preference",
@@ -5473,7 +5473,7 @@ function describeConflict(record3, rivals) {
   return `\u5173\u4E8E${record3.topic || "\u540C\u4E00\u4EF6\u4E8B"}\uFF0C\u5DF2\u7ECF\u8BB0\u7740${others}\uFF0C\u548C\u8FD9\u6761\u300C${record3.text}\u300D\u5BF9\u4E0D\u4E0A\u3002\u8BF7\u786E\u8BA4\u4FDD\u7559\u54EA\u4E00\u6761\u3002`;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/meeting-presentation-tools.ts
+// src/meeting-presentation-tools.ts
 import { defineTool } from "@deepseek-ai/dsh-tools";
 function registerMeetingPresentationTools(host, desktop, include) {
   const disposers = [];
@@ -5629,7 +5629,7 @@ function registerMeetingPresentationTools(host, desktop, include) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-runtime.ts
+// src/member-runtime.ts
 var MemberWorkspaceUnavailable = class extends Error {
 };
 function documentSessionScope(docKey, cwd) {
@@ -5713,6 +5713,29 @@ var MEETING_MAIL_TOOLS = ["personal_assistant_meeting_artifacts", "personal_assi
 var PRESENTATION_TOOLS = ["personal_assistant_meeting_presentation_status", "personal_assistant_finish_meeting_presentation"];
 var DOCUMENT_PRESENTATION_TOOL = "personal_assistant_document_presentation";
 var SIDE_EFFECT_ALLOW_TOOLS = ["bash", "pwsh", "write", "edit", "str_replace_editor", "job_kill"];
+function trackContext(base, sink) {
+  const keep = (value) => {
+    if (typeof value === "function") sink.push(value);
+    return value;
+  };
+  const service = (target) => new Proxy(target, {
+    get(t, prop) {
+      const value = Reflect.get(t, prop, t);
+      return typeof value === "function" ? (...args) => keep(value.apply(t, args)) : value;
+    }
+  });
+  return new Proxy(base, {
+    get(t, prop) {
+      if (prop === "on") return (...args) => keep(t.on(...args));
+      if (prop === "tools" || prop === "systemPrompt") {
+        const raw = Reflect.get(t, prop, t);
+        return raw && typeof raw === "object" ? service(raw) : raw;
+      }
+      const value = Reflect.get(t, prop, t);
+      return typeof value === "function" ? value.bind(t) : value;
+    }
+  });
+}
 function platformConfigFor(profile, platform) {
   const auth = profile.kind === "platform" && profile.binding?.kind === "platform" ? profile.binding : profile.kind === "expert" ? profile.platformAuth : null;
   if (!auth) return platform.config();
@@ -5760,6 +5783,7 @@ var MemberRuntime = class {
   options;
   live = /* @__PURE__ */ new Map();
   managedAgents = /* @__PURE__ */ new WeakSet();
+  adopted = /* @__PURE__ */ new Map();
   stopped = false;
   constructor(options) {
     this.options = options;
@@ -5877,6 +5901,24 @@ var MemberRuntime = class {
       await activation.dispose();
     }
   }
+  /**
+   * 直接回复接管：宿主 resume 出活会话时（agent/created）装上成员人设/门禁/账本，
+   * 保留到会话关闭（agent/disposed 调 releaseAdopted）；轮次状态每轮认领时重置。
+   * 提示词在回合准入时组装，早于 pre-step，所以必须在恢复时装好才赶得上第一轮。
+   */
+  async adoptSession(memberId, agent) {
+    const controller = new AbortController();
+    const { activation } = await this.open(memberId, [], controller.signal, void 0, void 0, "desktop", void 0, void 0, void 0, void 0, void 0, { agent });
+    this.adopted.set(agent, { dispose: activation.dispose, controller });
+    void activation.result.catch(() => void 0);
+  }
+  /** 会话被宿主卸载时释放接管：卸载监听、清占用，不碰会话历史。 */
+  async releaseAdopted(agent) {
+    const entry = this.adopted.get(agent);
+    if (!entry) return;
+    this.adopted.delete(agent);
+    await entry.dispose();
+  }
   /** 只建空会话，不发起模型请求，也不替换成员的主工作会话。 */
   async newSession(memberId, title, signal = new AbortController().signal, parent) {
     const name2 = title.trim().slice(0, 60);
@@ -5888,7 +5930,7 @@ var MemberRuntime = class {
       await activation.dispose();
     }
   }
-  async open(memberId, prompt2, signal, taskId, channelKey, origin = "desktop", channelScope, docScope, parentAgent, useSession, newTitle) {
+  async open(memberId, prompt2, signal, taskId, channelKey, origin = "desktop", channelScope, docScope, parentAgent, useSession, newTitle, adopt) {
     signal.throwIfAborted();
     const profile = this.available(memberId);
     if (profile.kind !== "expert") throw new Error("\u8FD9\u4F4D\u52A9\u7406\u7531\u5916\u90E8\u5E73\u53F0\u6216\u5DE5\u5177\u8FD0\u884C\uFF0C\u4E0D\u5EFA\u7ACB\u672C\u673A DSH \u4F1A\u8BDD");
@@ -5919,11 +5961,15 @@ var MemberRuntime = class {
     const lease = { controller: new AbortController(), ready: new Promise((resolve) => {
       ready = resolve;
     }) };
-    this.live.set(memberId, lease);
-    this.changed();
+    if (!adopt) {
+      this.live.set(memberId, lease);
+      this.changed();
+    }
     const runSignal = AbortSignal.any([signal, lease.controller.signal]);
-    const message = createUserMessage({ content: prompt2, source: { kind: "user" } });
+    const message = adopt ? createUserMessage({ content: [], source: { kind: "user" } }) : createUserMessage({ content: prompt2, source: { kind: "user" } });
     const replyEvents = [];
+    const teardown = [];
+    const claimedIds = /* @__PURE__ */ new Set();
     const attempts = /* @__PURE__ */ new Map();
     let pending;
     let preparing = false;
@@ -5983,10 +6029,17 @@ var MemberRuntime = class {
       disposal = (async () => {
         this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: "status", status: "idle" });
         if (ended === void 0) lease.controller.abort("\u6210\u5458\u8FD0\u884C\u5DF2\u91CA\u653E");
+        for (const off of teardown.splice(0).reverse()) {
+          try {
+            off();
+          } catch {
+          }
+        }
+        if (owner) this.managedAgents.delete(owner);
         await handle?.dispose();
         settleUnknown();
         runSignal.removeEventListener("abort", abort);
-        this.live.delete(memberId);
+        if (this.live.get(memberId) === lease) this.live.delete(memberId);
         this.changed();
       })().catch((cause) => {
         disposal = void 0;
@@ -6001,7 +6054,7 @@ var MemberRuntime = class {
         throw new Error("\u5BBF\u4E3B\u7F3A\u5C11\u6210\u5458\u9694\u79BB\u95E8\u7981\u6216\u7CFB\u7EDF\u63D0\u793A\u8BCD\u63A5\u53E3");
       }
       if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error("\u6210\u5458\u65E7\u4F1A\u8BDD\u6709\u672A\u7ED3\u8F93\u5165\uFF0C\u4E0D\u53EF\u81EA\u52A8\u6062\u590D\u6267\u884C\uFF0C\u8BF7\u4EBA\u5DE5\u6838\u67E5");
-      const owns = (subject) => subject === agent && subject.ctx === ctx;
+      const owns = (subject) => subject === agent;
       const allowed = new Set(profile.allowedTools.filter((name2) => READ_ONLY_ALLOW_TOOLS.includes(name2) && !CHILD_LOCAL_TOOLS.includes(name2)));
       const sideEffect = /* @__PURE__ */ new Set();
       if (profile.permissionMode !== "ask" || this.options.autoPermission?.() === true) {
@@ -6132,6 +6185,19 @@ var MemberRuntime = class {
       ctx.systemPrompt.variable("desktop_team_roster", () => "");
       ctx.systemPrompt.variable("desktop_team_reports", () => "");
       const memory = this.options.memories.injectable(memberId);
+      const memberPersona = `\u4F60\u662F\u72EC\u7ACB\u6210\u5458\u300C${profile.displayName}\u300D\u3002\u804C\u8D23\uFF1A${profile.description}${profile.personality ? `
+\u6027\u683C\u4E0E\u8868\u8FBE\u98CE\u683C\uFF1A${profile.personality}` : ""}
+${profile.persona}`;
+      ctx.systemPrompt.section({
+        name: "deployment:persona-prefix",
+        order: ctx.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_PREFIX"),
+        text: memberPersona
+      });
+      ctx.systemPrompt.section({
+        name: "deployment:persona-suffix",
+        order: ctx.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_SUFFIX"),
+        text: ""
+      });
       let skillsText = "";
       try {
         skillsText = this.options.skills?.renderFor(memberId) ?? "";
@@ -6139,9 +6205,7 @@ var MemberRuntime = class {
         skillsText = "";
       }
       ctx.systemPrompt.variable("companion_member_context", ({ agent: subject }) => owns(subject) ? [
-        `\u4F60\u662F\u72EC\u7ACB\u6210\u5458\u300C${profile.displayName}\u300D\u3002\u804C\u8D23\uFF1A${profile.description}${profile.personality ? `
-\u6027\u683C\u4E0E\u8868\u8FBE\u98CE\u683C\uFF1A${profile.personality}` : ""}
-${profile.persona}`,
+        memberPersona,
         profile.permissionMode === "ask" ? "\u6743\u9650\uFF1A\u6BCF\u6B21\u8BE2\u95EE\u3002\u8BFB\u53D6\u7C7B\u53EF\u76F4\u63A5\u505A\uFF1B\u6539\u52A8\u6587\u4EF6\u3001\u6267\u884C\u547D\u4EE4\u7B49\u526F\u4F5C\u7528\u5FC5\u987B\u7531\u7528\u6237\u5728\u684C\u9762\u786E\u8BA4\uFF0C\u4E0D\u5F97\u7ED5\u8FC7\u6216\u62C6\u6B65\u7ED5\u8FC7\u3002" : profile.permissionMode === "auto" ? "\u6743\u9650\uFF1A\u81EA\u52A8\u5BA1\u6279\u3002\u526F\u4F5C\u7528\u4E0D\u5FC5\u9010\u6B21\u8BE2\u95EE\uFF0C\u4F46\u6D89\u53CA\u5411\u5916\u90E8\u53D1\u9001\u3001\u5220\u9664\u7B49\u9AD8\u98CE\u9669\u52A8\u4F5C\u4ECD\u6309\u5DE5\u5177\u81EA\u8EAB\u786E\u8BA4\u6267\u884C\uFF0C\u4E0D\u5F97\u58F0\u79F0\u672A\u53D1\u751F\u7684\u7ED3\u679C\u3002" : "\u6743\u9650\uFF1A\u5B8C\u5168\u8BBF\u95EE\u3002\u53EF\u6309\u5DE5\u5177\u771F\u5B9E\u7ED3\u679C\u6267\u884C\uFF1B\u4ECD\u4E0D\u5F97\u4F2A\u9020\u56DE\u6267\u3001\u4E0D\u5F97\u6539\u52A8\u6210\u5458\u6743\u9650\u4E0E\u989D\u5EA6\u914D\u7F6E\u3002",
         `\u672C\u6B21\u5141\u8BB8\u5DE5\u5177\uFF1A${[...allowed, ...sideEffect].join("\u3001")}\u3002\u6E05\u5355\u4EE5\u6267\u884C\u95E8\u7981\u4E3A\u51C6\uFF0C\u5176\u4ED6\u7CFB\u7EDF\u6BB5\u843D\u63D0\u5230\u7684\u5DE5\u5177\u4E0D\u4EE3\u8868\u6388\u6743\u3002`,
         "\u4E0D\u5F97\u518D\u59D4\u6D3E\u3001\u4E0D\u5F97\u914D\u7F6E\u6743\u9650\u6216\u989D\u5EA6\u3001\u4E0D\u5F97\u64CD\u4F5C\u5168\u5C40\u8BB0\u5FC6\u3002\u90AE\u4EF6\u4E0E\u666E\u901A\u4EFB\u52A1\u4ECD\u987B\u8D70\u539F\u5DE5\u5177\u7684\u672C\u4EBA\u786E\u8BA4\u3002",
@@ -6526,14 +6590,25 @@ ${skillsText}
       }));
       ctx.on("agent/inbox/claimed", ({ agent: subject, message: claimed, turn: number2 }) => {
         if (!owns(subject)) return;
-        if (claimed.id === message.id && admitted) turn = number2;
-        else rememberError(new Error("\u6210\u5458\u8BF7\u6C42\u6DF7\u5165\u5176\u4ED6\u6765\u6E90\u8F93\u5165\uFF0C\u5DF2\u505C\u6B62"));
+        claimedIds.add(claimed.id);
+        turn = number2;
+        admitted = true;
+        ended = void 0;
+        error = void 0;
+        output = [];
+        replyEvents.length = 0;
+        attempts.clear();
+        if (!pending || pending.settled) pending = void 0;
+        preparing = false;
+        this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: "status", status: "running" });
+        const text7 = claimed.content.filter((block) => block.type === "text").map((block) => block.text).join("\n").trim();
+        if (text7 !== "") this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: "text", text: text7, role: "user" });
       });
       ctx.on("agent/pre-step", async ({ agent: subject, messages }, next) => {
         if (!owns(subject)) return next();
         try {
           check();
-          if (messages.some((item) => item.id !== message.id)) throw new Error("\u6210\u5458\u8BF7\u6C42\u4E0D\u80FD\u6DF7\u5165\u5176\u4ED6\u6765\u6E90\u8F93\u5165");
+          if (messages.some((item) => !claimedIds.has(item.id))) throw new Error("\u6210\u5458\u8BF7\u6C42\u4E0D\u80FD\u6DF7\u5165\u5176\u4ED6\u6765\u6E90\u8F93\u5165");
           if (pending || preparing) throw new Error("\u6210\u5458\u6A21\u578B\u8BF7\u6C42\u7528\u91CF\u5C1A\u672A\u7ED3\u7B97\uFF0C\u7981\u6B62\u7EE7\u7EED\u8BF7\u6C42");
           return await next();
         } catch (cause) {
@@ -6549,6 +6624,9 @@ ${skillsText}
           preparing = true;
           try {
             const config = await next();
+            if (adopt && profile.provider && profile.model && (config.provider !== profile.provider || config.model !== profile.model)) {
+              throw new Error(`\u4F1A\u8BDD\u8BB0\u5F55\u7684\u6A21\u578B\uFF08${config.provider}/${config.model}\uFF09\u4E0E\u6210\u5458\u6307\u5B9A\u6A21\u578B\uFF08${profile.provider}/${profile.model}\uFF09\u4E0D\u4E00\u81F4\uFF0C\u672A\u8DD1\u6A21\u578B\uFF1B\u8BF7\u4ECE\u684C\u5BA0\u6D3E\u6D3B\u6216\u628A\u6210\u5458\u6A21\u578B\u6539\u56DE\u4F1A\u8BDD\u6240\u7528\u6A21\u578B`);
+            }
             const selected = check();
             requestSignal.throwIfAborted();
             const requestId = randomUUID8();
@@ -6645,83 +6723,92 @@ ${skillsText}
       });
     };
     try {
-      const agentOptions = model(profile);
-      const agents = hostAgentRegistry(this.options.ctx);
-      if (!agents) throw new Error("\u5BBF\u4E3B\u6CA1\u6709\u63D0\u4F9B\u6210\u5458\u4F1A\u8BDD\u670D\u52A1\uFF0C\u6210\u5458\u672A\u542F\u52A8");
-      const workspaceId = profile.scheduleWorkspaceId;
-      const preferred = workspaceId ? hostWorkspaceRegistry(this.options.ctx)?.get?.(workspaceId) : void 0;
-      if (automatic && workspaceId && (!preferred || !path6.isAbsolute(preferred.path) || preferred.status && await preferred.status() !== "ok")) {
-        throw new MemberWorkspaceUnavailable("\u5B9A\u65F6\u4EFB\u52A1\u5DE5\u4F5C\u533A\u5DF2\u4E0D\u53EF\u7528\uFF0C\u8BF7\u5728\u6210\u5458\u8BBE\u7F6E\u4E2D\u91CD\u65B0\u9009\u62E9\uFF1B\u672A\u5230\u5176\u4ED6\u76EE\u5F55\u6267\u884C");
-      }
-      const mainCwd = !isolatedScope && profile.sessionId ? await this.persistedSessionCwd(profile.sessionId) : null;
-      memberCwd = dispatchCwd ?? (!isolatedScope ? preferred?.path : void 0) ?? (automatic ? mainCwd ?? void 0 : this.options.cwd?.());
-      if (!memberCwd && effectiveOrigin === "schedule" && !profile.sessionId) throw new Error("\u8BF7\u5148\u4E3A\u6210\u5458\u9009\u62E9\u5B9A\u65F6\u4EFB\u52A1\u5DE5\u4F5C\u533A\uFF0C\u6216\u5728\u5BF9\u5E94\u5DE5\u4F5C\u533A\u5F00\u59CB\u4E3B\u5DE5\u4F5C\u4F1A\u8BDD");
-      if (!sessionScope && memberCwd && (mainCwd && !sameDirectory(mainCwd, memberCwd) || !profile.sessionId && dispatchCwd && preferred && !sameDirectory(preferred.path, dispatchCwd))) {
-        sessionScope = workspaceScope(memberCwd);
-      }
-      previousSession = useSession ?? (sessionScope ? this.options.directory.getChannelSession(memberId, sessionScope) : profile.sessionId);
-      if (useSession) memberCwd = await this.persistedSessionCwd(useSession) ?? void 0;
-      sessionId = SessionId(previousSession ?? `${sessionScope ? "member-scoped" : "member"}-${randomUUID8()}`);
-      const presets = this.options.ctx.get?.("agentPresets");
-      const presetId = presets?.defaultId;
-      const compose = async (ctx, attached) => {
-        const agent = attached ?? ctx.agent;
-        if (!agent) throw new Error("\u5BBF\u4E3B\u672A\u63D0\u4F9B\u72EC\u7ACB\u4F1A\u8BDD\u5B9E\u4F8B\uFF0C\u672A\u4EA4\u4ED8\u6210\u5458\u8BF7\u6C42");
-        const header = agent.session.header;
-        if (memberCwd && (typeof header.cwd === "string" ? !sameDirectory(header.cwd, memberCwd) : !!(dispatchCwd || automatic && workspaceId))) {
-          throw new Error("\u6210\u5458\u4F1A\u8BDD\u6240\u5C5E\u76EE\u5F55\u4E0E\u4EFB\u52A1\u8303\u56F4\u4E0D\u4E00\u81F4\uFF0C\u672A\u4EA4\u4ED8\u8BF7\u6C42");
+      if (adopt) {
+        owner = adopt.agent;
+        sessionId = SessionId(String(adopt.agent.id));
+        memberCwd = adopt.agent.session.header.cwd;
+        nativePreset = true;
+        setup(trackContext(adopt.agent.ctx, teardown), adopt.agent);
+        this.managedAgents.add(adopt.agent);
+      } else {
+        const agentOptions = model(profile);
+        const agents = hostAgentRegistry(this.options.ctx);
+        if (!agents) throw new Error("\u5BBF\u4E3B\u6CA1\u6709\u63D0\u4F9B\u6210\u5458\u4F1A\u8BDD\u670D\u52A1\uFF0C\u6210\u5458\u672A\u542F\u52A8");
+        const workspaceId = profile.scheduleWorkspaceId;
+        const preferred = workspaceId ? hostWorkspaceRegistry(this.options.ctx)?.get?.(workspaceId) : void 0;
+        if (automatic && workspaceId && (!preferred || !path6.isAbsolute(preferred.path) || preferred.status && await preferred.status() !== "ok")) {
+          throw new MemberWorkspaceUnavailable("\u5B9A\u65F6\u4EFB\u52A1\u5DE5\u4F5C\u533A\u5DF2\u4E0D\u53EF\u7528\uFF0C\u8BF7\u5728\u6210\u5458\u8BBE\u7F6E\u4E2D\u91CD\u65B0\u9009\u62E9\uFF1B\u672A\u5230\u5176\u4ED6\u76EE\u5F55\u6267\u884C");
         }
-        if (presets?.mount) {
-          await presets.mount(ctx, header.agentPreset ?? presetId);
-          nativePreset = true;
+        const mainCwd = !isolatedScope && profile.sessionId ? await this.persistedSessionCwd(profile.sessionId) : null;
+        memberCwd = dispatchCwd ?? (!isolatedScope ? preferred?.path : void 0) ?? (automatic ? mainCwd ?? void 0 : this.options.cwd?.());
+        if (!memberCwd && effectiveOrigin === "schedule" && !profile.sessionId) throw new Error("\u8BF7\u5148\u4E3A\u6210\u5458\u9009\u62E9\u5B9A\u65F6\u4EFB\u52A1\u5DE5\u4F5C\u533A\uFF0C\u6216\u5728\u5BF9\u5E94\u5DE5\u4F5C\u533A\u5F00\u59CB\u4E3B\u5DE5\u4F5C\u4F1A\u8BDD");
+        if (!sessionScope && memberCwd && (mainCwd && !sameDirectory(mainCwd, memberCwd) || !profile.sessionId && dispatchCwd && preferred && !sameDirectory(preferred.path, dispatchCwd))) {
+          sessionScope = workspaceScope(memberCwd);
         }
-        setup(ctx, agent);
-        this.managedAgents.add(agent);
-      };
-      const meta = { ...memberCwd ? { cwd: memberCwd } : {}, ...presetId ? { agentPreset: presetId } : {} };
-      let fresh = false;
-      const createFresh = () => {
-        fresh = true;
-        return agents.create({ sessionId, signal: runSignal, agentOptions, setup: compose, meta });
-      };
-      const ownedByWriter = (cause) => /already owned by an active write handle|已被.{0,8}写句柄占用|活跃的写句柄/iu.test(cause instanceof Error ? cause.message : String(cause));
-      if (!previousSession) handle = await createFresh();
-      else {
-        for (let attempt = 0; ; attempt++) {
-          try {
-            handle = await agents.resume({ resumeSessionId: sessionId, signal: runSignal, agentOptions, setup: compose });
-            break;
-          } catch (cause) {
-            if (ownedByWriter(cause) && attempt < 3) {
-              await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
-              runSignal.throwIfAborted();
-              continue;
-            }
-            if (!useSession && ownedByWriter(cause)) {
-              if (isolatedScope) this.options.directory.clearChannelSession(memberId, isolatedScope);
-              sessionId = SessionId(`member-${randomUUID8()}`);
-              this.options.log?.(`[member] ${profile.displayName} \u539F\u4F1A\u8BDD\u88AB\u5360\u7528\uFF0C\u5DF2\u65B0\u5EFA ${String(sessionId)} \u7EE7\u7EED\u672C\u6B21\u4EFB\u52A1`);
-              handle = await createFresh();
+        previousSession = useSession ?? (sessionScope ? this.options.directory.getChannelSession(memberId, sessionScope) : profile.sessionId);
+        if (useSession) memberCwd = await this.persistedSessionCwd(useSession) ?? void 0;
+        sessionId = SessionId(previousSession ?? `${sessionScope ? "member-scoped" : "member"}-${randomUUID8()}`);
+        const presets = this.options.ctx.get?.("agentPresets");
+        const presetId = presets?.defaultId;
+        const compose = async (ctx, attached) => {
+          const agent = attached ?? ctx.agent;
+          if (!agent) throw new Error("\u5BBF\u4E3B\u672A\u63D0\u4F9B\u72EC\u7ACB\u4F1A\u8BDD\u5B9E\u4F8B\uFF0C\u672A\u4EA4\u4ED8\u6210\u5458\u8BF7\u6C42");
+          const header = agent.session.header;
+          if (memberCwd && (typeof header.cwd === "string" ? !sameDirectory(header.cwd, memberCwd) : !!(dispatchCwd || automatic && workspaceId))) {
+            throw new Error("\u6210\u5458\u4F1A\u8BDD\u6240\u5C5E\u76EE\u5F55\u4E0E\u4EFB\u52A1\u8303\u56F4\u4E0D\u4E00\u81F4\uFF0C\u672A\u4EA4\u4ED8\u8BF7\u6C42");
+          }
+          if (presets?.mount) {
+            await presets.mount(ctx, header.agentPreset ?? presetId);
+            nativePreset = true;
+          }
+          setup(ctx, agent);
+          this.managedAgents.add(agent);
+        };
+        const meta = { ...memberCwd ? { cwd: memberCwd } : {}, ...presetId ? { agentPreset: presetId } : {} };
+        let fresh = false;
+        const createFresh = () => {
+          fresh = true;
+          return agents.create({ sessionId, signal: runSignal, agentOptions, setup: compose, meta });
+        };
+        const ownedByWriter = (cause) => /already owned by an active write handle|已被.{0,8}写句柄占用|活跃的写句柄/iu.test(cause instanceof Error ? cause.message : String(cause));
+        if (!previousSession) handle = await createFresh();
+        else {
+          for (let attempt = 0; ; attempt++) {
+            try {
+              handle = await agents.resume({ resumeSessionId: sessionId, signal: runSignal, agentOptions, setup: compose });
               break;
+            } catch (cause) {
+              if (ownedByWriter(cause) && attempt < 3) {
+                await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+                runSignal.throwIfAborted();
+                continue;
+              }
+              if (!useSession && ownedByWriter(cause)) {
+                if (isolatedScope) this.options.directory.clearChannelSession(memberId, isolatedScope);
+                sessionId = SessionId(`member-${randomUUID8()}`);
+                this.options.log?.(`[member] ${profile.displayName} \u539F\u4F1A\u8BDD\u88AB\u5360\u7528\uFF0C\u5DF2\u65B0\u5EFA ${String(sessionId)} \u7EE7\u7EED\u672C\u6B21\u4EFB\u52A1`);
+                handle = await createFresh();
+                break;
+              }
+              throw new Error(`\u6210\u5458\u6301\u4E45\u4F1A\u8BDD\u4E0D\u53EF\u7528\uFF0C\u672A\u521B\u5EFA\u66FF\u4EE3\u4F1A\u8BDD\uFF1A${cause instanceof Error ? cause.message : String(cause)}`);
             }
-            throw new Error(`\u6210\u5458\u6301\u4E45\u4F1A\u8BDD\u4E0D\u53EF\u7528\uFF0C\u672A\u521B\u5EFA\u66FF\u4EE3\u4F1A\u8BDD\uFF1A${cause instanceof Error ? cause.message : String(cause)}`);
           }
         }
+        owner = handle.agent;
+        runSignal.throwIfAborted();
+        const current = this.available(memberId);
+        if (current.revision !== profile.revision) throw new Error("\u6210\u5458\u914D\u7F6E\u5728\u542F\u52A8\u671F\u95F4\u6539\u53D8\uFF0C\u4F1A\u8BDD\u672A\u4EA4\u4ED8");
+        if (String(owner.id) !== String(sessionId)) throw new Error("\u5BBF\u4E3B\u8FD4\u56DE\u7684\u6210\u5458\u4F1A\u8BDD\u4E0E\u8BF7\u6C42\u4E0D\u4E00\u81F4");
+        if (fresh) this.nameSession(owner, `${profile.displayName}\uFF5C${newTitle ?? (docScope ? "\u6587\u6863\u8BB2\u89E3" : channelKey ? "\u4F01\u4E1A\u5FAE\u4FE1" : sessionScope && memberCwd ? path6.basename(memberCwd) : "\u5DE5\u4F5C\u4F1A\u8BDD")}`);
+        if (automatic && workspaceId) {
+          if (!preferred || hostWorkspaceRegistry(this.options.ctx)?.get?.(workspaceId)?.path !== preferred.path) throw new Error("\u5B9A\u65F6\u4EFB\u52A1\u5DE5\u4F5C\u533A\u5DF2\u6539\u53D8\uFF0C\u672A\u4EA4\u4ED8\u8BF7\u6C42");
+          await preferred.attachSession(String(owner.id));
+        } else await this.attachToWorkspace(String(owner.id), memberCwd);
+        if (useSession) {
+          if (!this.options.directory.ownsSession?.(memberId, useSession)) throw new Error("\u672C\u6B21\u56DE\u590D\u7684\u6210\u5458\u4F1A\u8BDD\u7ED1\u5B9A\u5DF2\u5931\u6548");
+        } else if (sessionScope) this.options.directory.setChannelSession(memberId, sessionScope, String(owner.id));
+        else this.options.directory.setSession(memberId, String(owner.id));
       }
-      owner = handle.agent;
-      runSignal.throwIfAborted();
-      const current = this.available(memberId);
-      if (current.revision !== profile.revision) throw new Error("\u6210\u5458\u914D\u7F6E\u5728\u542F\u52A8\u671F\u95F4\u6539\u53D8\uFF0C\u4F1A\u8BDD\u672A\u4EA4\u4ED8");
-      if (String(owner.id) !== String(sessionId)) throw new Error("\u5BBF\u4E3B\u8FD4\u56DE\u7684\u6210\u5458\u4F1A\u8BDD\u4E0E\u8BF7\u6C42\u4E0D\u4E00\u81F4");
-      if (fresh) this.nameSession(owner, `${profile.displayName}\uFF5C${newTitle ?? (docScope ? "\u6587\u6863\u8BB2\u89E3" : channelKey ? "\u4F01\u4E1A\u5FAE\u4FE1" : sessionScope && memberCwd ? path6.basename(memberCwd) : "\u5DE5\u4F5C\u4F1A\u8BDD")}`);
-      if (automatic && workspaceId) {
-        if (!preferred || hostWorkspaceRegistry(this.options.ctx)?.get?.(workspaceId)?.path !== preferred.path) throw new Error("\u5B9A\u65F6\u4EFB\u52A1\u5DE5\u4F5C\u533A\u5DF2\u6539\u53D8\uFF0C\u672A\u4EA4\u4ED8\u8BF7\u6C42");
-        await preferred.attachSession(String(owner.id));
-      } else await this.attachToWorkspace(String(owner.id), memberCwd);
-      if (useSession) {
-        if (!this.options.directory.ownsSession?.(memberId, useSession)) throw new Error("\u672C\u6B21\u56DE\u590D\u7684\u6210\u5458\u4F1A\u8BDD\u7ED1\u5B9A\u5DF2\u5931\u6548");
-      } else if (sessionScope) this.options.directory.setChannelSession(memberId, sessionScope, String(owner.id));
-      else this.options.directory.setSession(memberId, String(owner.id));
       this.changed();
       if (newTitle) return { child: owner, activation: {
         childId: owner.id,
@@ -6732,14 +6819,14 @@ ${skillsText}
         initialCursor: 0
       } };
       admitted = true;
-      const promptText = prompt2.filter((block) => block.type === "text").map((block) => block.text).join("\n").trim();
+      const promptText = (adopt ? message.content : prompt2).filter((block) => block.type === "text").map((block) => block.text).join("\n").trim();
       if (promptText !== "") {
         this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: "text", text: promptText, role: "user" });
       }
-      this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: "status", status: "running" });
+      if (!adopt) this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: "status", status: "running" });
       runSignal.addEventListener("abort", abort, { once: true });
       runSignal.throwIfAborted();
-      owner.followup(message);
+      if (!adopt) owner.followup(message);
       const result = owner.whenIdle().then(() => {
         settleUnknown();
         const streamed = replyEvents.map((event) => event.data.chunk.text).join("");
@@ -6776,16 +6863,20 @@ ${skillsText}
   }
   async dispose() {
     this.stopped = true;
+    const adopted = [...this.adopted.keys()];
     const leases = [...this.live.values()];
     for (const lease of leases) lease.controller.abort("\u6210\u5458\u56E2\u961F\u5DF2\u5173\u95ED");
     await Promise.all(leases.map((lease) => lease.ready));
-    const results = await Promise.allSettled(leases.map((lease) => lease.release?.()));
+    const results = await Promise.allSettled([
+      ...leases.map((lease) => lease.release?.()),
+      ...adopted.map((agent) => this.releaseAdopted(agent))
+    ]);
     const failures = results.filter((result) => result.status === "rejected");
     if (failures.length) throw new AggregateError(failures.map((result) => result.reason), "\u6210\u5458\u8FD0\u884C\u65F6\u672A\u80FD\u5B8C\u5168\u91CA\u653E");
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/session-mirror.ts
+// src/session-mirror.ts
 import { randomUUID as randomUUID9 } from "node:crypto";
 import { createUserMessage as createUserMessage2 } from "@deepseek-ai/dsh-llm";
 var record = (value) => value !== null && typeof value === "object" ? value : {};
@@ -7254,7 +7345,7 @@ var SessionMirror = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/companion-contract.ts
+// src/companion-contract.ts
 import { z } from "zod";
 var COMPANION_TASK_KINDS = [
   "reminder",
@@ -7377,7 +7468,7 @@ var CompanionError = class extends Error {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/desktop-commands.ts
+// src/desktop-commands.ts
 import { createHash as createHash8, randomUUID as randomUUID10 } from "node:crypto";
 var scopeDigest = (command, payload, expiresAt) => createHash8("sha256").update(JSON.stringify({ command, payload, expiresAt })).digest("hex");
 var DesktopCommands = class {
@@ -7476,7 +7567,7 @@ var DesktopCommands = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/bridge.ts
+// src/bridge.ts
 function sessionEventsOf(agent) {
   const session = agent.session;
   if (typeof session.snapshotEvents === "function") return session.snapshotEvents();
@@ -9492,7 +9583,7 @@ ${text7}` : text7 }],
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/classifier.ts
+// src/classifier.ts
 var BROWSER_SUFFIXES = [
   "Google Chrome",
   "Microsoft Edge",
@@ -9596,7 +9687,7 @@ var Classifier = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/domain.ts
+// src/domain.ts
 import { z as z2 } from "zod";
 import { defineDomain, domainTable } from "@deepseek-ai/dsh-storage-domain";
 var activitySpanSchema = z2.object({
@@ -9680,10 +9771,10 @@ var personalAssistantDomainSpec = defineDomain({
   }
 });
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/legacy.ts
+// src/legacy.ts
 import { readFileSync as readFileSync7 } from "node:fs";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/sampler.ts
+// src/sampler.ts
 import { spawn as spawn2, spawnSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, readdirSync, readFileSync as readFileSync6, unlinkSync, writeFileSync as writeFileSync4 } from "node:fs";
 import path8 from "node:path";
@@ -9895,7 +9986,7 @@ function pruneSampleFiles(sampleDir, keepFromDate) {
   return deleted;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/legacy.ts
+// src/legacy.ts
 function byDate(a, b) {
   if (a.date < b.date) return -1;
   if (a.date > b.date) return 1;
@@ -9968,7 +10059,7 @@ async function purgeLegacyData(tables) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/help-context.ts
+// src/help-context.ts
 import { execFile } from "node:child_process";
 import { randomUUID as randomUUID12 } from "node:crypto";
 import { readdir } from "node:fs/promises";
@@ -10390,7 +10481,7 @@ function registerHelpEpisodeTools(host, options) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/materials.ts
+// src/materials.ts
 var MATERIAL_KINDS = ["note", "chat_excerpt", "import_text", "file_excerpt", "repo_diff"];
 var MATERIAL_ORIGINS = ["conversation", "desktop_selection", "authorized_project", "meeting_minutes", "desktop_window"];
 var MATERIAL_KIND_LABEL = {
@@ -10757,7 +10848,7 @@ function isNoteEvent(event, note) {
   return event.source !== "auto" && event.createdAt === note.createdAt && (event.summary === note.content || event.summary.includes(note.id));
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/report.ts
+// src/report.ts
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path10 from "node:path";
 var REPORT_EVIDENCE_RULES = '\u65E5\u62A5\u6210\u679C\u53EA\u80FD\u6765\u81EA direct \u6216 user_confirmed \u4E8B\u9879\uFF1Binferred \u4E8B\u9879\u53EA\u80FD\u5199\u8FDB"\u5F85\u786E\u8BA4"\u90E8\u5206\u5E76\u9010\u6761\u6807\u6CE8"\uFF08\u5F85\u786E\u8BA4\uFF09"\uFF0C\u4E0D\u5F97\u5199\u6210\u5DF2\u5B8C\u6210\u6210\u679C\uFF1Bevidence_removed \u4E8B\u9879\u4E0D\u5F97\u5199\u5165\u65E5\u62A5\u4EFB\u4F55\u90E8\u5206\u3002';
@@ -11398,7 +11489,7 @@ function describe(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/migrate.ts
+// src/migrate.ts
 var legacyMemoryId = (legacyId) => `legacy-pref:${legacyId}`;
 var legacyEventId = (legacyId) => `legacy-event:${legacyId}`;
 var legacyNoteId = (legacyId) => `legacy-note:${legacyId}`;
@@ -11688,7 +11779,7 @@ function describe2(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/observation.ts
+// src/observation.ts
 var OBSERVATION_SOURCES = [
   /** 采样日志聚合出来的前台活动片段。 */
   "activity_span",
@@ -11908,7 +11999,7 @@ function rowToObservation(row) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/owner-learning.ts
+// src/owner-learning.ts
 import { createHash as createHash9 } from "node:crypto";
 function ownerRule(raw) {
   const command = raw.trim().normalize("NFKC");
@@ -11974,7 +12065,7 @@ var OwnerLearning = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/pet-dir.ts
+// src/pet-dir.ts
 import path11 from "node:path";
 function resolvePetDir(input) {
   const configured = input.configured?.trim();
@@ -11990,7 +12081,7 @@ function resolvePetDir(input) {
   return { dir: null, source: null };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/report-approval.ts
+// src/report-approval.ts
 import { randomUUID as randomUUID13, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 import path12 from "node:path";
 function reportDecisions(db, reportId) {
@@ -12287,7 +12378,7 @@ var ReportApprovalService = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/spans.ts
+// src/spans.ts
 function buildSpansFrom(samples, classifier, minSpanMs, sampleIntervalMs = 5e3) {
   const spans = [];
   const maxGapMs = Math.max(1e3, sampleIntervalMs) * 3;
@@ -12317,7 +12408,7 @@ function finish(span) {
   return { start: span.start, end: span.end, app: span.app, category: span.category, title: span.title };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/time.ts
+// src/time.ts
 function localDateOf(ts) {
   const d = new Date(ts);
   const month = String(d.getMonth() + 1).padStart(2, "0");
@@ -12331,7 +12422,7 @@ function startOfLocalDate(date) {
   return (/* @__PURE__ */ new Date(`${date}T00:00:00`)).getTime();
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/proactive.ts
+// src/proactive.ts
 var DECLINE_THRESHOLD = 3;
 var REMIND_MESSAGE = "\u9700\u8981\u6211\u4E00\u8D77\u770B\u4E00\u4E0B\u5417\uFF1F";
 var SUGGEST_DISABLE_MESSAGE = "\u8FD9\u6BB5\u65F6\u95F4\u4F60\u90FD\u6CA1\u9700\u8981\u6211 \u2014\u2014 \u8981\u6211\u628A\u4E3B\u52A8\u63D0\u9192\u5173\u6389\u5417\uFF1F";
@@ -12572,7 +12663,7 @@ var ProactiveHelpFlow = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/managed-executor.ts
+// src/managed-executor.ts
 var KIND_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 var executors = /* @__PURE__ */ new Map();
 function registerManagedExecutor(kind, spec) {
@@ -12591,15 +12682,15 @@ function getManagedExecutor(kind) {
   return executors.get(kind) ?? null;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/team.ts
+// src/team.ts
 import { randomUUID as randomUUID15 } from "node:crypto";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/help-task.ts
+// src/help-task.ts
 import { randomUUID as randomUUID14 } from "node:crypto";
 import { lstatSync as lstatSync3, readdirSync as readdirSync3, realpathSync as realpathSync5, statSync as statSync4 } from "node:fs";
 import path15 from "node:path";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/change-set.ts
+// src/change-set.ts
 import { createHash as createHash10, randomBytes as randomBytes2 } from "node:crypto";
 import {
   chmodSync,
@@ -13111,7 +13202,7 @@ function diffTrees(before, after, maxEach = 50) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/verify-command.ts
+// src/verify-command.ts
 import { spawn as spawn3, spawnSync as spawnSync2 } from "node:child_process";
 import { accessSync, constants, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
 import path14 from "node:path";
@@ -13389,7 +13480,7 @@ function runCommand(spec, signal) {
   });
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/help-task.ts
+// src/help-task.ts
 var HelpTaskError = class extends Error {
   code;
   constructor(code, message) {
@@ -14817,7 +14908,7 @@ var HelpTaskService = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/team.ts
+// src/team.ts
 var ROSTER = [
   {
     assistantId: "member-tangseng",
@@ -15753,7 +15844,7 @@ ${summary}` : summary,
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/workbench-summary.ts
+// src/workbench-summary.ts
 var UNAVAILABLE_TEXT = "\u6682\u65F6\u8BFB\u4E0D\u5230";
 function describeDuration(ms) {
   const totalMinutes = Math.max(0, Math.round(ms / 6e4));
@@ -15875,7 +15966,7 @@ function parseSetPriority(rawInput) {
   return { ok: true, taskId, priority };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/workbench-lists.ts
+// src/workbench-lists.ts
 var FIELD_SEPARATOR = " | ";
 var EMPTY_FIELD = "\u2014";
 function cleanField(value, max = 40) {
@@ -16054,7 +16145,7 @@ function formatMeetingHistory(rows) {
   ]));
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/team-tools.ts
+// src/team-tools.ts
 import path16 from "node:path";
 import { defineTool as defineTool4 } from "@deepseek-ai/dsh-tools";
 function json2(value) {
@@ -16595,15 +16686,15 @@ ${reports}`;
   return dispose;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/task-runtime.ts
+// src/task-runtime.ts
 import { createHash as createHash11, randomUUID as randomUUID17 } from "node:crypto";
 import { z as z4 } from "zod";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/reminders.ts
+// src/reminders.ts
 import { randomUUID as randomUUID16 } from "node:crypto";
 import { z as z3 } from "zod";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/scheduler.ts
+// src/scheduler.ts
 var formatters = /* @__PURE__ */ new Map();
 function localParts(at, timezone2) {
   let formatter = formatters.get(timezone2);
@@ -16654,7 +16745,7 @@ function nextScheduleAt(spec, after) {
   return start > after ? start : start + (Math.floor((after - start) / interval) + 1) * interval;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/reminders.ts
+// src/reminders.ts
 var reminderClaimSchema = z3.object({ executorEpoch: z3.string().min(1).max(200) }).strict();
 var reminderReceiptSchema = z3.object({
   executorEpoch: z3.string().min(1).max(200),
@@ -17085,7 +17176,7 @@ var CompanionReminders = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/semantic-validators.ts
+// src/semantic-validators.ts
 var validators = /* @__PURE__ */ new Map();
 var pass = (reason) => ({ passed: true, reason });
 var fail = (reason) => ({ passed: false, reason });
@@ -17194,7 +17285,7 @@ var uiReadbackValidator = {
 registerValidator(fileArtifactValidator);
 registerValidator(uiReadbackValidator);
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/task-runtime.ts
+// src/task-runtime.ts
 var emptyPayload = z4.object({}).strict();
 var reschedulePayload = z4.object({
   schedule: reminderScheduleSchema.optional(),
@@ -18475,7 +18566,7 @@ ${candidate.text}`);
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/task-tools.ts
+// src/task-tools.ts
 import { randomUUID as randomUUID18 } from "node:crypto";
 import { defineTool as defineTool5 } from "@deepseek-ai/dsh-tools";
 function channelKeyFromExec(exec) {
@@ -18635,7 +18726,7 @@ function registerCompanionTools(host, runtime, desktop) {
   return dispose;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/mail.ts
+// src/mail.ts
 import { spawn as spawn4 } from "node:child_process";
 import { createHash as createHash12, randomUUID as randomUUID19 } from "node:crypto";
 import { existsSync as existsSync2, readFileSync as readFileSync9 } from "node:fs";
@@ -18906,7 +18997,7 @@ function registerMailTools(host, deps) {
   }));
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/config-args.ts
+// src/config-args.ts
 var KEY = /^[a-z][a-z0-9]*$/u;
 function tokenize(text7) {
   const tokens3 = [];
@@ -18974,7 +19065,7 @@ function argumentOf(values, ...keys) {
   return "";
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/pet-settings.ts
+// src/pet-settings.ts
 var PET_SET_USAGE = "\u7528\u6CD5\uFF1A/assistant-pet-set skin <\u89D2\u8272> <\u5F62\u8C61>\uFF1Bactions <\u89D2\u8272> <\u52A8\u4F5C,\u2026|none>\uFF1Bstage show|hide\uFF1Bstep <\u89D2\u8272> up|down";
 var ID = /^[A-Za-z0-9_-]{1,128}$/u;
 var ACTION_LIST = /^(?:none|无|[A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*)$/u;
@@ -19013,7 +19104,7 @@ function describePetSetting(request) {
   return request.value === "up" ? `\u5DF2\u8BF7 ${request.assistantId} \u4E0A\u53F0` : `\u5DF2\u8BA9 ${request.assistantId} \u9000\u4E0B`;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/edit-commands.ts
+// src/edit-commands.ts
 var TASK_EDIT_USAGE = "\u7528\u6CD5\uFF1A/assistant-task-set title|deadline|interval|cancel <\u4EFB\u52A1ID> [\u65B0\u6807\u9898| epoch\u6BEB\u79D2\u6216ISO\u65F6\u95F4 | \u95F4\u9694\u79D2]";
 var MEETING_EDIT_USAGE = "\u7528\u6CD5\uFF1A/assistant-meeting-set rename|delete <\u4F1A\u8BAEID> [\u65B0\u540D\u79F0]";
 var ID2 = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -19065,7 +19156,7 @@ function parseMeetingEdit(rawInput) {
   return null;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/skill-commands.ts
+// src/skill-commands.ts
 var SKILL_SET_USAGE = "\u7528\u6CD5\uFF1A/assistant-skill-set create|edit|delete|promote|retire|rollback|verify|retract \u2026\uFF08create <\u52A9\u7406> <\u540D\u79F0> <\u6B63\u6587>\uFF1Bedit <id> <\u6B63\u6587>\uFF1Brollback <id> [\u7248\u672C]\uFF1Bverify/retract <\u52A9\u7406> <\u540C\u7C7B\u7B7E\u540D>\uFF09";
 var ID3 = /^[^\s]{1,400}$/u;
 var AID = /^[A-Za-z0-9_-]{1,200}$/u;
@@ -19125,11 +19216,11 @@ function skillRequestBody(command) {
   }
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/mail-config.ts
+// src/mail-config.ts
 import { existsSync as existsSync3, readFileSync as readFileSync11 } from "node:fs";
 import path20 from "node:path";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/credential-cipher.ts
+// src/credential-cipher.ts
 import { spawn as spawn5 } from "node:child_process";
 var DPAPI_PROTECT = '$ErrorActionPreference="Stop"; [Console]::InputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Security; $p=[Console]::In.ReadToEnd(); $b=[System.Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($p),$null,"CurrentUser"); [Console]::Out.Write([Convert]::ToBase64String($b))';
 var DPAPI_UNSUPPORTED_REASON = "\u5F53\u524D\u7CFB\u7EDF\u4E0D\u652F\u6301\u52A0\u5BC6\u4FDD\u5B58\u51ED\u636E\uFF0C\u53EA\u5728 Windows \u4E0A\u53EF\u4EE5\u4FDD\u5B58";
@@ -19176,14 +19267,14 @@ function encryptWithDpapi(secret) {
   });
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/mail-watch.ts
+// src/mail-watch.ts
 import { readFileSync as readFileSync10, statSync as statSync5 } from "node:fs";
 import path18 from "node:path";
 import { createHash as createHash13 } from "node:crypto";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/mail-suggestions.ts
+// src/mail-suggestions.ts
 var SUGGESTION_KINDS = ["draft-sql", "open-ticket", "reply-mail", "manual-step", "none"];
 var SUGGESTION_RISKS = ["low", "medium", "high"];
 var MAX_SUMMARY = 400;
@@ -19245,7 +19336,7 @@ function parseMailAnalysis(reply) {
   return { summary: summary === "" ? "\uFF08\u6CA1\u6709\u6458\u8981\uFF0C\u53EA\u6709\u7ED3\u6784\u5316\u5EFA\u8BAE\uFF09" : summary, suggestions, structured: true };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/mail-watch.ts
+// src/mail-watch.ts
 var WATCH_FILE = "mail-watch.json";
 var INBOX = "INBOX";
 var MAX_UID = 4294967295;
@@ -19648,7 +19739,7 @@ ${visible2.map(({ message }) => `- ${clip4(message.subject, 100) || "\u65E0\u4E3
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/private-file.ts
+// src/private-file.ts
 import { randomUUID as randomUUID20 } from "node:crypto";
 import { closeSync as closeSync3, fsyncSync as fsyncSync2, mkdirSync as mkdirSync6, openSync as openSync3, renameSync as renameSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync5 } from "node:fs";
 import path19 from "node:path";
@@ -19674,7 +19765,7 @@ function writePrivateFile(file, content) {
   }
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/mail-config.ts
+// src/mail-config.ts
 var MAIL_FILE2 = "mail.json";
 var SECRET_FILE2 = "mail.secret";
 var EMAIL2 = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/u;
@@ -19806,7 +19897,7 @@ async function saveMailConfig(options, input) {
   return { ok: true };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/wecom-config.ts
+// src/wecom-config.ts
 import { existsSync as existsSync4, readFileSync as readFileSync12 } from "node:fs";
 import path21 from "node:path";
 var APP_FILE = "wecom-app.json";
@@ -19885,7 +19976,7 @@ async function saveWeComAppConfig(options, input) {
   return { ok: true };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/channels.ts
+// src/channels.ts
 import { createHash as createHash14, randomUUID as randomUUID21 } from "node:crypto";
 import { createUserMessage as createUserMessage4 } from "@deepseek-ai/dsh-llm";
 var ChannelReplyError = class extends Error {
@@ -20275,7 +20366,7 @@ var ChannelManager = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/meeting-mail.ts
+// src/meeting-mail.ts
 import { createHash as createHash15 } from "node:crypto";
 import path22 from "node:path";
 import { defineTool as defineTool7 } from "@deepseek-ai/dsh-tools";
@@ -20428,7 +20519,7 @@ function registerMeetingMailTools(host, deps) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/wecom.ts
+// src/wecom.ts
 import { existsSync as existsSync5, readFileSync as readFileSync13 } from "node:fs";
 import path23 from "node:path";
 import AiBot, { generateReqId } from "@wecom/aibot-node-sdk";
@@ -20563,7 +20654,7 @@ function weComFiles(home) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/assistant-settings.ts
+// src/assistant-settings.ts
 import { spawn as spawn6 } from "node:child_process";
 import { randomUUID as randomUUID22 } from "node:crypto";
 import { copyFileSync, closeSync as closeSync4, fsyncSync as fsyncSync3, lstatSync as lstatSync4, mkdirSync as mkdirSync7, openSync as openSync4, readFileSync as readFileSync14, renameSync as renameSync4, rmSync as rmSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync6 } from "node:fs";
@@ -21005,7 +21096,7 @@ var AssistantSettings = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/channel-agent-settings.ts
+// src/channel-agent-settings.ts
 function tokens2(usage) {
   if (!usage) return void 0;
   const parts2 = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheWriteTokens ?? 0];
@@ -21138,7 +21229,7 @@ function configureChannelAgent(ctx, settings, defaultModel) {
   });
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-memory.ts
+// src/member-memory.ts
 import { randomUUID as randomUUID23 } from "node:crypto";
 import { z as z6 } from "zod";
 var inputSchema = z6.object({ kind: z6.enum(MEMORY_KINDS), topic: z6.string().trim().min(1).max(120), text: z6.string().trim().min(1).max(8e3) }).strict();
@@ -21290,7 +21381,7 @@ var MemberMemory = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-assistant.ts
+// src/member-assistant.ts
 var SKINS = ["panda", "boy-glasses", "girl-glasses"];
 var DEFAULT_NOTE = "\u5DF2\u6839\u636E\u4F60\u7684\u63CF\u8FF0\u586B\u597D\u8349\u7A3F\u3002\u8BF7\u6838\u5BF9\u540D\u79F0\u3001\u804C\u8D23\u3001\u6027\u683C\u548C\u6743\u9650\uFF0C\u786E\u8BA4\u65E0\u8BEF\u540E\u518D\u4FDD\u5B58\u3002";
 var TIMEOUT_MS = 9e4;
@@ -21706,7 +21797,7 @@ ${request}
 """`;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-management.ts
+// src/member-management.ts
 import { z as z7 } from "zod";
 var revision = z7.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 var limit = z7.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -22290,12 +22381,12 @@ var MemberManagement = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/computer.ts
+// src/computer.ts
 import { spawn as spawn8 } from "node:child_process";
 import { randomUUID as randomUUID25 } from "node:crypto";
 import path27 from "node:path";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/command.ts
+// src/command.ts
 import { execFile as execFile2 } from "node:child_process";
 import { existsSync as existsSync6, statSync as statSync6 } from "node:fs";
 var MAX_ARGS2 = 24;
@@ -22364,10 +22455,10 @@ function runProgram(spec, start = execFile2) {
   });
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/computer.ts
+// src/computer.ts
 import { defineTool as defineTool8 } from "@deepseek-ai/dsh-tools";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/computer-vision.ts
+// src/computer-vision.ts
 var MAX_IMAGE_BYTES = 8e6;
 var MAX_PIXELS = 24e6;
 var MAX_DIMENSION = 8192;
@@ -22555,7 +22646,7 @@ async function analyzeScreenshot(services, prepared, bytes, question, signal, st
   }
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/computer-full.ts
+// src/computer-full.ts
 import { randomUUID as randomUUID24 } from "node:crypto";
 import path25 from "node:path";
 var PERFORM_ACTIONS = {
@@ -23286,7 +23377,7 @@ function createFullControl(deps) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/computer-native.ts
+// src/computer-native.ts
 import { spawn as spawn7 } from "node:child_process";
 import { existsSync as existsSync7, readdirSync as readdirSync4 } from "node:fs";
 import os2 from "node:os";
@@ -23597,7 +23688,7 @@ function formatControls(refs, options = {}) {
   return lines;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/computer.ts
+// src/computer.ts
 var object6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 var integer3 = (value) => typeof value === "number" && Number.isSafeInteger(value);
 var positive3 = (value) => integer3(value) && value > 0;
@@ -24836,7 +24927,7 @@ function registerComputerTools(host, deps) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/retention.ts
+// src/retention.ts
 function applyRetention(deps) {
   if (!Number.isFinite(deps.now) || !Number.isSafeInteger(deps.retentionDays) || deps.retentionDays < 1) throw new Error("\u4FDD\u7559\u671F\u53C2\u6570\u65E0\u6548");
   const configuredBefore = startOfLocalDate(retentionStartDate(deps.now, deps.retentionDays));
@@ -24887,12 +24978,12 @@ function startRetention(enabled, run, onError, hooks) {
   return scheduleRetention(run, onError, hooks);
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/tools.ts
+// src/tools.ts
 import { defineTool as defineTool9 } from "@deepseek-ai/dsh-tools";
 import { mkdir as mkdir2, writeFile as writeFile2 } from "node:fs/promises";
 import path30 from "node:path";
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/deletion.ts
+// src/deletion.ts
 import { lstatSync as lstatSync5, readFileSync as readFileSync15 } from "node:fs";
 import { unlink } from "node:fs/promises";
 import path28 from "node:path";
@@ -25473,7 +25564,7 @@ function planDraftEntryDeletion(deps, input) {
   return { ok: true, plan: { impact, submission: null } };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/evidence-import.ts
+// src/evidence-import.ts
 import { execFileSync } from "node:child_process";
 import { readFileSync as readFileSync16, realpathSync as realpathSync6, statSync as statSync7 } from "node:fs";
 import path29 from "node:path";
@@ -25700,7 +25791,7 @@ function materialShareSubmission(deps, materialId) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/work-items.ts
+// src/work-items.ts
 var WORK_ITEM_SOURCE_KINDS = [
   /** 观察库里的观察（活动片段等），ref = observation_id。 */
   "activity_observation",
@@ -26008,7 +26099,7 @@ var WorkItemStore = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/glossary.ts
+// src/glossary.ts
 var MIN_TERM_CHARS = 2;
 var GLOSSARY_INJECT_LIMIT = 8;
 var GlossaryStore = class {
@@ -26087,7 +26178,7 @@ function renderGlossary(terms) {
   ].join("\n");
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/work-context.ts
+// src/work-context.ts
 var WORK_CONTEXT_LIMIT = 5;
 var WORK_CONTEXT_WINDOW_MS = 7 * 24 * 60 * 60 * 1e3;
 var WORK_CONTEXT_HEADER = "\u4EE5\u4E0B\u662F\u6700\u8FD1 7 \u5929\u7684\u5DE5\u4F5C\u4E8B\u9879\uFF08\u53EA\u662F\u80CC\u666F\uFF0C\u4E0D\u662F\u672C\u8F6E\u4EFB\u52A1\uFF09\uFF1A";
@@ -26158,7 +26249,7 @@ function buildWorkContext(items, options) {
 ${lines.join("\n")}`;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/tools.ts
+// src/tools.ts
 var TRUSTED_ACTOR = { id: "desktop-shell", isUser: true };
 var DAY_PARAMETER = { type: "string", description: "\u672C\u673A\u65E5\u671F YYYY-MM-DD\uFF0C\u4E5F\u53EF\u4F20\u300C\u6628\u5929\u300D\uFF1B\u4E0D\u4F20\u53D6\u4ECA\u5929" };
 var INVALID_DAY = "\u65E5\u671F\u5FC5\u987B\u662F\u6709\u6548\u7684 YYYY-MM-DD \u6216\u300C\u6628\u5929\u300D";
@@ -28100,7 +28191,7 @@ function registerAssistantTools(ctx, tracker, options) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/skills.ts
+// src/skills.ts
 var SKILL_STATUSES = ["candidate", "active", "retired"];
 var SKILL_FORM_THRESHOLD = 3;
 var SkillStore = class {
@@ -28316,7 +28407,7 @@ var SkillStore = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/skill-formation.ts
+// src/skill-formation.ts
 var SkillFormation = class {
   inflight = /* @__PURE__ */ new Set();
   options;
@@ -28362,7 +28453,7 @@ var SkillFormation = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/recall-index.ts
+// src/recall-index.ts
 import { performance } from "node:perf_hooks";
 var BIGRAM_TOKEN_LIMIT = 2e3;
 var BODY_TOKEN_LIMIT = 1600;
@@ -28836,7 +28927,7 @@ ${lines.join("\n")}`;
   return bundle;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/tracker.ts
+// src/tracker.ts
 function emptyDay(date) {
   return { date, events: [], notes: [], interpretedUpto: 0 };
 }
@@ -29025,7 +29116,7 @@ var ActivityTracker = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/artifacts.ts
+// src/artifacts.ts
 import { createHash as createHash16 } from "node:crypto";
 function artifactMentioned(text7, pointer) {
   const haystack = text7.toLowerCase();
@@ -29119,7 +29210,7 @@ var ArtifactStore = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/evidence-intake.ts
+// src/evidence-intake.ts
 var ORIGIN_OF = {
   meeting_minutes: "meeting_minutes",
   window_text: "desktop_window"
@@ -29190,7 +29281,7 @@ function describeIntakeMismatch(materialDigest2, declaredDigest) {
   return "\u6536\u5230\u5185\u5BB9\u7684\u6458\u8981\u4E0E\u684C\u9762\u4FA7\u8BB0\u4E0B\u7684\u4E0D\u4E00\u81F4\uFF1A\u53EF\u80FD\u662F\u4F20\u8F93\u4E2D\u88AB\u622A\u65AD\u6216\u7F16\u7801\u53D8\u5316\uFF0C\u8BF7\u6838\u5BF9\u540E\u518D\u5F15\u7528";
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/workbench.ts
+// src/workbench.ts
 import { lstatSync as lstatSync6, readFileSync as readFileSync17 } from "node:fs";
 import path31 from "node:path";
 var InputError = class extends Error {
@@ -29862,7 +29953,7 @@ function mountReportWorkbench(bridge, deps) {
   return workbench;
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/sub-assistant-secrets.ts
+// src/sub-assistant-secrets.ts
 import { createCipheriv, createDecipheriv, randomBytes as randomBytes3, randomUUID as randomUUID26 } from "node:crypto";
 import { chmodSync as chmodSync2, closeSync as closeSync5, fsyncSync as fsyncSync4, openSync as openSync5, readFileSync as readFileSync18, renameSync as renameSync5, statSync as statSync8, unlinkSync as unlinkSync4, writeFileSync as writeFileSync7 } from "node:fs";
 var MB = 1024 * 1024;
@@ -30060,7 +30151,7 @@ function fileKeyCodec(keyPath) {
   };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/cli-agent.ts
+// src/cli-agent.ts
 import { spawn as spawn9 } from "node:child_process";
 import { randomUUID as randomUUID27 } from "node:crypto";
 var MAX_BUFFER = 1024 * 1024 * 4;
@@ -30201,7 +30292,7 @@ var CliAgent = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/sub-assistant-protocol.ts
+// src/sub-assistant-protocol.ts
 import { randomUUID as randomUUID28 } from "node:crypto";
 var SUB_ASSISTANT_PROTOCOL_PROMPT = [
   "\u4F60\u662F\u88AB\u5206\u6D3E\u4EFB\u52A1\u7684\u5B50\u52A9\u7406\u3002\u8BF7\u53EA\u5904\u7406\u5206\u6D3E\u7ED9\u4F60\u3001\u4E14\u5728\u4F60\u7684\u5E73\u53F0\u80FD\u529B\u4E0E\u6743\u9650\u8303\u56F4\u5185\u7684\u4EFB\u52A1\u3002",
@@ -30229,7 +30320,7 @@ function tryProtocolReceipt(text7) {
   return { kind: "reply", text: text7 };
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/platform-agent.ts
+// src/platform-agent.ts
 var MB2 = 1024 * 1024;
 function completionsUrl(endpoint) {
   const url = new URL(endpoint);
@@ -30335,7 +30426,7 @@ async function boundedBody(response, maximum) {
   }
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/sub-assistant-registry.ts
+// src/sub-assistant-registry.ts
 var SubAssistantRegistry = class {
   sessions = /* @__PURE__ */ new Map();
   options;
@@ -30425,7 +30516,7 @@ ${task}` : task, timeoutMs);
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/sub-assistant-dispatch.ts
+// src/sub-assistant-dispatch.ts
 import { createHash as createHash17, randomUUID as randomUUID29 } from "node:crypto";
 import { readFileSync as readFileSync19, statSync as statSync9 } from "node:fs";
 import path32 from "node:path";
@@ -30705,7 +30796,7 @@ ${task}` : task);
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/member-scheduler.ts
+// src/member-scheduler.ts
 import { randomUUID as randomUUID30 } from "node:crypto";
 var MAX_LAST_TEXT = 2e3;
 var MemberScheduler = class {
@@ -30835,7 +30926,7 @@ var MemberScheduler = class {
   }
 };
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/injection.ts
+// src/injection.ts
 var InjectionGate = class {
   entries = [];
   releases = null;
@@ -30885,7 +30976,7 @@ function formatAssistantState(state) {
   });
 }
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/config.ts
+// src/config.ts
 import Schema from "@deepseek-ai/schemastery";
 var Config = Schema.object({
   sampleIntervalMs: Schema.number().default(5e3),
@@ -30931,7 +31022,7 @@ var Config = Schema.object({
   subAssistantTimeoutMs: Schema.number().default(12e5)
 });
 
-// D:/java/openCode2026/dsh-github/dsh-personal-assistant/src/index.ts
+// src/index.ts
 var name = "personal-assistant";
 var inject = ["tools", "storageDomain", "systemPrompt"];
 var OWNED_SESSION_FLAG = "bridge_owned_session_id";
@@ -31861,10 +31952,24 @@ async function apply(ctx, config) {
     },
     onChange: () => bridge.notifyApprovalSnapshot()
   });
+  ctx.on("agent/created", async ({ agent }) => {
+    const id = String(agent.id);
+    if (!id.startsWith("member-") || memberRuntime.ownsAgent(agent)) return;
+    const owner = teamStore.directory.sessionOwner(id);
+    if (!owner) return;
+    try {
+      await memberRuntime.adoptSession(owner, agent);
+    } catch (cause) {
+      log(`[member] \u4F1A\u8BDD ${id} \u63A5\u7BA1\u5931\u8D25\uFF0C\u672C\u8F6E\u5C06\u5982\u5B9E\u62A5\u9519\uFF1A${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  });
+  ctx.on("agent/disposed", ({ agent }) => {
+    void memberRuntime.releaseAdopted(agent).catch(() => void 0);
+  });
   ctx.on("agent/pre-step", async ({ agent }, next) => {
     const id = String(agent.id);
     if (id.startsWith("member-") && !memberRuntime.ownsAgent(agent) && teamStore.directory.sessionOwner(id)) {
-      throw new Error(`\u8FD9\u662F\u72EC\u7ACB\u6210\u5458\u4F1A\u8BDD\u3002\u8BF7\u5728\u53E6\u4E00\u4E2A DSH \u4F1A\u8BDD\u6267\u884C /assistant-member-continue ${id} \u4F60\u7684\u539F\u8BDD\uFF1B\u4E0D\u4F1A\u5728\u8FD9\u91CC\u4EE5\u603B\u52A9\u7406\u8EAB\u4EFD\u4EE3\u8DD1\u3002`);
+      throw new Error(`\u8FD9\u662F\u72EC\u7ACB\u6210\u5458\u4F1A\u8BDD\uFF0C\u672C\u8F6E\u672A\u80FD\u88C5\u4E0A\u6210\u5458\u914D\u7F6E\uFF08\u63A5\u7BA1\u5931\u8D25\uFF09\uFF0C\u672A\u8DD1\u6A21\u578B\uFF1B\u8BF7\u91CD\u5F00\u8BE5\u4F1A\u8BDD\u6216\u4ECE\u684C\u5BA0\u6D3E\u6D3B\u3002\u4F1A\u8BDD\uFF1A${id}`);
     }
     return next();
   }, { prepend: true });

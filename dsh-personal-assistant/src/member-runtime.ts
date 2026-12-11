@@ -200,6 +200,39 @@ export interface MemberActivation extends SubagentActivation {
   readonly reportExport?: { path: string } | { error: string }
 }
 
+/** 直接回复接管：宿主 resume 出来的活 agent；成员配置从会话恢复时装到会话关闭。 */
+export interface DirectAdoption {
+  agent: Agent
+}
+
+/**
+ * 接管专用上下文包装：把 setup 注册产生的卸载函数收进 sink，本轮结束逐个卸载。
+ * 只包装注册面（on/tools/systemPrompt），其余属性原样委托，不改变宿主行为。
+ */
+function trackContext(base: Context, sink: Array<() => void>): Context {
+  const keep = (value: unknown): unknown => {
+    if (typeof value === 'function') sink.push(value as () => void)
+    return value
+  }
+  const service = (target: object): object => new Proxy(target, {
+    get(t, prop) {
+      const value = Reflect.get(t, prop, t)
+      return typeof value === 'function' ? (...args: unknown[]) => keep((value as (...a: unknown[]) => unknown).apply(t, args)) : value
+    },
+  })
+  return new Proxy(base, {
+    get(t, prop) {
+      if (prop === 'on') return (...args: unknown[]) => keep((t.on as (...a: unknown[]) => unknown)(...args))
+      if (prop === 'tools' || prop === 'systemPrompt') {
+        const raw = Reflect.get(t, prop, t)
+        return raw && typeof raw === 'object' ? service(raw) : raw
+      }
+      const value = Reflect.get(t, prop, t)
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(t) : value
+    },
+  }) as Context
+}
+
 type Attempt = {
   requestId: string; turn: number; revision?: number; usage?: TokenUsage; settled: boolean; index: number
 }
@@ -286,6 +319,7 @@ export class MemberRuntime {
   private readonly options: MemberRuntimeOptions
   private readonly live = new Map<string, Lease>()
   private readonly managedAgents = new WeakSet<Agent>()
+  private readonly adopted = new Map<Agent, { dispose: () => Promise<void>; controller: AbortController }>()
   private stopped = false
 
   constructor(options: MemberRuntimeOptions) { this.options = options }
@@ -393,6 +427,26 @@ export class MemberRuntime {
     } finally { await activation.dispose() }
   }
 
+  /**
+   * 直接回复接管：宿主 resume 出活会话时（agent/created）装上成员人设/门禁/账本，
+   * 保留到会话关闭（agent/disposed 调 releaseAdopted）；轮次状态每轮认领时重置。
+   * 提示词在回合准入时组装，早于 pre-step，所以必须在恢复时装好才赶得上第一轮。
+   */
+  async adoptSession(memberId: string, agent: Agent): Promise<void> {
+    const controller = new AbortController()
+    const { activation } = await this.open(memberId, [], controller.signal, undefined, undefined, 'desktop', undefined, undefined, undefined, undefined, undefined, { agent })
+    this.adopted.set(agent, { dispose: activation.dispose, controller })
+    void activation.result.catch(() => undefined)
+  }
+
+  /** 会话被宿主卸载时释放接管：卸载监听、清占用，不碰会话历史。 */
+  async releaseAdopted(agent: Agent): Promise<void> {
+    const entry = this.adopted.get(agent)
+    if (!entry) return
+    this.adopted.delete(agent)
+    await entry.dispose()
+  }
+
   /** 只建空会话，不发起模型请求，也不替换成员的主工作会话。 */
   async newSession(memberId: string, title: string, signal = new AbortController().signal, parent?: Agent): Promise<{ sessionId: string; title: string }> {
     const name = title.trim().slice(0, 60)
@@ -402,7 +456,8 @@ export class MemberRuntime {
   }
 
   private async open(memberId: string, prompt: ContentBlock[], signal: AbortSignal, taskId?: string, channelKey?: string,
-    origin: MemberOrigin = 'desktop', channelScope?: string, docScope?: string, parentAgent?: Agent, useSession?: string, newTitle?: string): Promise<{ child: Agent; activation: MemberActivation }> {
+    origin: MemberOrigin = 'desktop', channelScope?: string, docScope?: string, parentAgent?: Agent, useSession?: string, newTitle?: string,
+    adopt?: DirectAdoption): Promise<{ child: Agent; activation: MemberActivation }> {
     signal.throwIfAborted()
     const profile = this.available(memberId)
     if (profile.kind !== 'expert') throw new Error('这位助理由外部平台或工具运行，不建立本机 DSH 会话')
@@ -441,11 +496,17 @@ export class MemberRuntime {
     const automatic = effectiveOrigin === 'mail' || effectiveOrigin === 'schedule'
     let ready!: () => void
     const lease: Lease = { controller: new AbortController(), ready: new Promise(resolve => { ready = resolve }) }
-    this.live.set(memberId, lease)
-    this.changed()
+    // 接管不占成员锁：会话开着不等于正在干活，派活仍按真实回合判忙。
+    if (!adopt) {
+      this.live.set(memberId, lease)
+      this.changed()
+    }
     const runSignal = AbortSignal.any([signal, lease.controller.signal])
-    const message = createUserMessage({ content: prompt, source: { kind: 'user' } })
+    // 接管时输入由宿主逐轮认领，这里只留一个占位消息供激活契约使用。
+    const message = adopt ? createUserMessage({ content: [], source: { kind: 'user' } }) : createUserMessage({ content: prompt, source: { kind: 'user' } })
     const replyEvents: MemberReplyEvent[] = []
+    const teardown: Array<() => void> = []
+    const claimedIds = new Set<string>()
     const attempts = new Map<string, Attempt>()
     let pending: Attempt | undefined
     let preparing = false
@@ -501,10 +562,13 @@ export class MemberRuntime {
         // 本轮结束一定通知桌宠收起（turn/end 缺失时这里是兜底）。
         this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: 'status', status: 'idle' })
         if (ended === undefined) lease.controller.abort('成员运行已释放')
+        // 接管模式：只卸载本轮装上的监听，不 dispose 宿主活会话；下一轮回复重新接管。
+        for (const off of teardown.splice(0).reverse()) { try { off() } catch { /* 单个监听卸载失败不阻断其余卸载 */ } }
+        if (owner) this.managedAgents.delete(owner)
         await handle?.dispose()
         settleUnknown()
         runSignal.removeEventListener('abort', abort)
-        this.live.delete(memberId)
+        if (this.live.get(memberId) === lease) this.live.delete(memberId)
         this.changed()
       })().catch(cause => { disposal = undefined; throw cause })
       return disposal
@@ -517,7 +581,8 @@ export class MemberRuntime {
       }
       // 恢复只允许静止会话；禁止把上一次遗留的收件箱当成新请求重放。
       if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('成员旧会话有未结输入，不可自动恢复执行，请人工核查')
-      const owns = (subject?: Agent): boolean => subject === agent && subject.ctx === ctx
+      // 接管时注册面是包装上下文，与 agent.ctx 不同一；身份只认 agent 本身。
+      const owns = (subject?: Agent): boolean => subject === agent
       const allowed = new Set(profile.allowedTools.filter(name => READ_ONLY_ALLOW_TOOLS.includes(name) && !CHILD_LOCAL_TOOLS.includes(name)))
       const sideEffect = new Set<string>()
       // 设置页「子助理不再逐次询问」开关打开时，每次询问的成员也按自动审批运行。
@@ -657,6 +722,13 @@ export class MemberRuntime {
       ctx.systemPrompt.variable('desktop_team_roster', () => '')
       ctx.systemPrompt.variable('desktop_team_reports', () => '')
       const memory = this.options.memories.injectable(memberId)
+      const memberPersona = `你是独立成员「${profile.displayName}」。职责：${profile.description}${profile.personality ? `\n性格与表达风格：${profile.personality}` : ''}\n${profile.persona}`
+      // 部署人设槽在全局层；用成员 scope 同名段遮蔽，让成员身份出现在提示词最前，
+      // 而不是追加在末尾被历史里的错误自称带偏（宿主 dsh-subagent 同款做法）。
+      ctx.systemPrompt.section({ name: 'deployment:persona-prefix',
+        order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'), text: memberPersona })
+      ctx.systemPrompt.section({ name: 'deployment:persona-suffix',
+        order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'), text: '' })
       /*
        * 本人技能：读失败就当作没有，绝不让一次技能装配把整轮对话打断。
        * 这里刻意不 catch 到变量回调外面 —— 变体太多，只在这一处兜。
@@ -665,7 +737,7 @@ export class MemberRuntime {
       try { skillsText = this.options.skills?.renderFor(memberId) ?? '' } catch { skillsText = '' }
       // 材料只作为变量值插入，避免记忆中的 {{...}} 被解释为宿主模板或读取其他变量。
       ctx.systemPrompt.variable('companion_member_context', ({ agent: subject }) => owns(subject) ? [
-          `你是独立成员「${profile.displayName}」。职责：${profile.description}${profile.personality ? `\n性格与表达风格：${profile.personality}` : ''}\n${profile.persona}`,
+          memberPersona,
           profile.permissionMode === 'ask'
             ? '权限：每次询问。读取类可直接做；改动文件、执行命令等副作用必须由用户在桌面确认，不得绕过或拆步绕过。'
             : profile.permissionMode === 'auto'
@@ -950,14 +1022,26 @@ export class MemberRuntime {
       }))
       ctx.on('agent/inbox/claimed', ({ agent: subject, message: claimed, turn: number }) => {
         if (!owns(subject)) return
-        if (claimed.id === message.id && admitted) turn = number
-        else rememberError(new Error('成员请求混入其他来源输入，已停止'))
+        // 每轮开始重置本轮状态：接管常驻期间靠这里保证不串账、不误停线。
+        claimedIds.add(claimed.id)
+        turn = number
+        admitted = true
+        ended = undefined
+        error = undefined
+        output = []
+        replyEvents.length = 0
+        attempts.clear()
+        if (!pending || pending.settled) pending = undefined
+        preparing = false
+        this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: 'status', status: 'running' })
+        const text = claimed.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+        if (text !== '') this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: 'text', text, role: 'user' })
       })
       ctx.on('agent/pre-step', async ({ agent: subject, messages }, next) => {
         if (!owns(subject)) return next()
         try {
           check()
-           if (messages.some(item => item.id !== message.id)) throw new Error('成员请求不能混入其他来源输入')
+           if (messages.some(item => !claimedIds.has(item.id))) throw new Error('成员请求不能混入其他来源输入')
           if (pending || preparing) throw new Error('成员模型请求用量尚未结算，禁止继续请求')
           return await next()
         } catch (cause) { throw rememberError(cause) }
@@ -970,6 +1054,12 @@ export class MemberRuntime {
           preparing = true
           try {
             const config = await next()
+            // 指定模型的成员：会话记录的模型与配置不一致就如实报错，不静默换模型、不丢历史。
+            // 跟随总助理的成员不校验，本轮沿用会话已记录的模型。
+            if (adopt && profile.provider && profile.model
+              && (config.provider !== profile.provider || config.model !== profile.model)) {
+              throw new Error(`会话记录的模型（${config.provider}/${config.model}）与成员指定模型（${profile.provider}/${profile.model}）不一致，未跑模型；请从桌宠派活或把成员模型改回会话所用模型`)
+            }
             const selected = check()
             requestSignal.throwIfAborted()
             const requestId = randomUUID()
@@ -1068,6 +1158,15 @@ export class MemberRuntime {
       })
     }
     try {
+      if (adopt) {
+        owner = adopt.agent
+        sessionId = SessionId(String(adopt.agent.id))
+        memberCwd = (adopt.agent.session.header as { cwd?: string }).cwd
+        // 宿主 resume 已装配默认预设与模型选择；接管不重复 mount，只装成员门禁与账本。
+        nativePreset = true
+        setup(trackContext(adopt.agent.ctx, teardown), adopt.agent)
+        this.managedAgents.add(adopt.agent)
+      } else {
       const agentOptions = model(profile)
       const agents = hostAgentRegistry(this.options.ctx)
       if (!agents) throw new Error('宿主没有提供成员会话服务，成员未启动')
@@ -1149,18 +1248,21 @@ export class MemberRuntime {
         if (!this.options.directory.ownsSession?.(memberId, useSession)) throw new Error('本次回复的成员会话绑定已失效')
       } else if (sessionScope) this.options.directory.setChannelSession(memberId, sessionScope, String(owner.id))
       else this.options.directory.setSession(memberId, String(owner.id))
+      }
       this.changed()
       if (newTitle) return { child: owner, activation: { childId: owner.id, messageId: message.id,
         result: Promise.resolve({ stopReason: 'completed', output: [] }), dispose: release, replyEvents, initialCursor: 0 } }
       admitted = true
-      const promptText = prompt.filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+      const promptText = (adopt ? message.content : prompt).filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
       if (promptText !== '') {
         this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: 'text', text: promptText, role: 'user' })
       }
-      this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: 'status', status: 'running' })
+      // 接管的 running 由每轮认领时推送，会话刚恢复还没干活时不该上台。
+      if (!adopt) this.options.onProgress?.({ assistantId: memberId, displayName: profile.displayName, kind: 'status', status: 'running' })
       runSignal.addEventListener('abort', abort, { once: true })
       runSignal.throwIfAborted()
-      owner.followup(message)
+      // 接管时输入已由宿主认领并进入本轮，不再重复 followup。
+      if (!adopt) owner.followup(message)
       const result = owner.whenIdle().then((): SubagentResult => {
         settleUnknown()
         const streamed = replyEvents.map(event => (event.data.chunk as { text: string }).text).join('')
@@ -1181,10 +1283,14 @@ export class MemberRuntime {
 
   async dispose(): Promise<void> {
     this.stopped = true
+    const adopted = [...this.adopted.keys()]
     const leases = [...this.live.values()]
     for (const lease of leases) lease.controller.abort('成员团队已关闭')
     await Promise.all(leases.map(lease => lease.ready))
-    const results = await Promise.allSettled(leases.map(lease => lease.release?.()))
+    const results = await Promise.allSettled([
+      ...leases.map(lease => lease.release?.()),
+      ...adopted.map(agent => this.releaseAdopted(agent)),
+    ])
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), '成员运行时未能完全释放')
   }
