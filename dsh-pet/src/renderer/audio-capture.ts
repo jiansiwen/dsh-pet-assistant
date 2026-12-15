@@ -260,6 +260,12 @@ export class AudioCaptureService {
   private offDeviceChange: (() => void) | null = null
   private restarting = false
   /**
+   * 上一次关设备时是否还有消费者在录。
+   * 空闲 linger 关设备后再开（会议第一个订阅）一个样本都没丢，不能标缺口；
+   * 只有"录着的时候设备被重开"（休眠恢复 / 设备切换）才是真缺口。
+   */
+  private lastTeardownHadConsumers = false
+  /**
    * 自动增益。缺省开（与旧听写 / 会议一致）。"外放插话"实验开关打开时主进程下发关：隔离验证实测，
    * 开着自动增益时回声消除剩下的低电平残余会被放大到和人声同一量级，能量检测分不开（见报告）。
    * 只在下次打开设备时生效 —— 改约束要重开设备，不能在别人正录着时打断。
@@ -477,7 +483,8 @@ export class AudioCaptureService {
     const device: Device = {
       session: this.session, stream, context, processor, mute, source, trackListeners: [],
       deviceId: settings.deviceId ?? null, groupId: settings.groupId ?? null, openedAtMs: this.deps.now(),
-      firstFrameAtMs: null, anchorMs: null, samplesSinceAnchor: 0, pendingGap: this.session > 1,
+      firstFrameAtMs: null, anchorMs: null, samplesSinceAnchor: 0,
+      pendingGap: this.session > 1 && this.lastTeardownHadConsumers,
     }
     processor.onaudioprocess = (event) => this.onAudio(device, event.inputBuffer.getChannelData(0))
     source.connect(processor)
@@ -610,6 +617,7 @@ export class AudioCaptureService {
     const device = this.device
     this.device = null
     if (device === null) return
+    this.lastTeardownHadConsumers = this.subs.size > 0
     this.closes++
     device.processor.onaudioprocess = null
     try { device.processor.disconnect() } catch { /* 已断开 */ }

@@ -57,6 +57,7 @@ function deferred<T>() {
 
 class FakeTrack {
   stopped = false
+  enabled = true
   private listeners: Array<() => void> = []
   stop(): void { this.stopped = true }
   addEventListener(_type: string, listener: () => void): void { this.listeners.push(listener) }
@@ -76,6 +77,7 @@ function panelFixture(options: {
   const h = setupRecorder({ flushTimeoutMs: options.flushTimeoutMs ?? 2000, ...(options.dir ? { dir: options.dir } : {}) })
   const mic = new FakeTrack()
   const loop = new FakeTrack()
+  const loopVideo = new FakeTrack()
   const opening = deferred<{ getTracks(): FakeTrack[] }>()
   const loopOpening = deferred<{ getTracks(): FakeTrack[]; getAudioTracks(): FakeTrack[]; getVideoTracks(): FakeTrack[]; removeTrack(): void }>()
   const flush = deferred<{ report: unknown; result: unknown }>()
@@ -143,7 +145,7 @@ function panelFixture(options: {
       getDisplayMedia: async () => {
         loopOpens++
         if (options.slowLoop) return loopOpening.promise
-        return { getTracks: () => options.noLoopback ? [] : [loop], getAudioTracks: () => options.noLoopback ? [] : [loop], getVideoTracks: () => [], removeTrack() {} }
+        return { getTracks: () => options.noLoopback ? [] : [loop, loopVideo], getAudioTracks: () => options.noLoopback ? [] : [loop], getVideoTracks: () => options.noLoopback ? [] : [loopVideo], removeTrack() {} }
       },
     } },
   })
@@ -238,7 +240,7 @@ function panelFixture(options: {
   }
   render()
   return {
-    h, mic, loop, capture, flush,
+    h, mic, loop, loopVideo, capture, flush,
     render,
     // 采集异常现在经 toast 报给用户（不再依赖设置页是否打开）；与页面文本一起断言。
     text: () => `${textContent(tree)}\n${notes.join('\n')}`,
@@ -255,7 +257,7 @@ function panelFixture(options: {
       return result.meetingId
     },
     releaseOpen() { opening.resolve({ getTracks: () => [mic] }) },
-    releaseLoop() { loopOpening.resolve({ getTracks: () => [loop], getAudioTracks: () => [loop], getVideoTracks: () => [], removeTrack() {} }) },
+    releaseLoop() { loopOpening.resolve({ getTracks: () => [loop, loopVideo], getAudioTracks: () => [loop], getVideoTracks: () => [loopVideo], removeTrack() {} }) },
     pumpMic(samples = 64000) {
       now += samples / 16
       h.clock.advance(samples / 16)
@@ -749,5 +751,24 @@ test('没有采集句柄时即使旧主进程回报成功，页面也要提示�
     await nextTurn()
     f.render()
     assert.match(f.text(), /没有可停止|不完整|停止结果未知/u)
+  } finally { await f.dispose() }
+})
+
+test('回环视频轨录中保留禁用、停录统一关闭：不再连带结束音轨', async () => {
+  const f = panelFixture()
+  try {
+    const id = await f.start(true)
+    assert.equal(f.loopVideo.stopped, false, '录中 stop 视频会连带结束 Windows 回环音轨')
+    assert.equal(f.loopVideo.enabled, false, '画面禁用不读帧，不录屏承诺不变')
+    assert.equal(f.loop.stopped, false)
+    f.pumpMic()
+    f.pumpLoop()
+    await nextTurn()
+    f.pumpMic(1600)
+    f.pumpLoop(1600)
+    f.stop(id)
+    await f.flush.promise
+    assert.equal(f.loopVideo.stopped, true, '停录统一关闭视频轨')
+    assert.equal(integrity(f.h.store.getMeeting(id))?.status, 'complete')
   } finally { await f.dispose() }
 })

@@ -51,14 +51,17 @@ const handledCommands = new Set<string>()
  */
 async function openLoopback(): Promise<{ stream: MediaStream | null; reason: string | null }> {
   const takeAudioOnly = (stream: MediaStream): MediaStream | null => {
-    // 不管哪条路，视频轨一律停掉：只录声音是承诺，不是实现细节。
-    for (const video of stream.getVideoTracks()) {
-      video.stop()
-      stream.removeTrack(video)
+    if (stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach(track => track.stop())
+      return null
     }
-    if (stream.getAudioTracks().length > 0) return stream
-    stream.getTracks().forEach(track => track.stop())
-    return null
+    /*
+      视频轨**保留但禁用**，不能 stop：Windows 上回环音轨与视频捕获是同一个会话，
+      停掉视频轨会连带把音轨结束掉（表现为"loopback 音轨中途结束"）。
+      禁用后不读一帧画面、也不落任何视频数据，"会议不录屏"的承诺不变；停录时统一 stop。
+    */
+    for (const video of stream.getVideoTracks()) video.enabled = false
+    return stream
   }
 
   // 1) Electron 的正路。需要主进程注册 setDisplayMediaRequestHandler，否则直接 reject。
@@ -67,7 +70,8 @@ async function openLoopback(): Promise<{ stream: MediaStream | null; reason: str
   }
   if (typeof media.getDisplayMedia === 'function') {
     try {
-      const stream = await media.getDisplayMedia({ audio: true, video: true })
+      // 1fps 足够维持捕获会话活着；画面禁用后是黑帧，开销最小。
+      const stream = await media.getDisplayMedia({ audio: true, video: { frameRate: { ideal: 1 } } })
       const audioOnly = takeAudioOnly(stream)
       if (audioOnly !== null) return { stream: audioOnly, reason: null }
       return { stream: null, reason: '这个系统没有提供系统音频轨（macOS 13 以下不支持回环声），只录了本机麦克风' }
