@@ -614,3 +614,41 @@ export function parseStructured(json: string | null): StructuredMinutes | null {
     return null
   }
 }
+
+/**
+ * 转写明文导出 + 外发授权摘要（DSH 可见会话链路）。
+ * 与 buildMinutesPrompt 同源同口径，但**不设一次发送字数上限**：文件交给模型自主分段读。
+ * 授权 digest 绑定文件全文内容，转写/说话人改动后旧授权自动失效。
+ */
+export function buildTranscriptExport(input: Omit<MinutesPromptInput, 'nonce'>):
+  | { readonly ok: true; readonly content: string; readonly egressSummary: string; readonly payloadDigest: string; readonly sentSegments: number; readonly chars: number }
+  | { readonly ok: false; readonly error: string } {
+  if (input.segments.some(segment => segment.undecryptable === true)) {
+    return { ok: false, error: '转写里有不可解密的段，不发送给模型' }
+  }
+  const citable = input.segments.filter(isCitableSegment)
+  if (citable.length === 0) return { ok: false, error: '没有可发送的发言（转写为空，或全是失败片段）' }
+  const lines = citable.map(segment =>
+    `[${segmentRefId(input.meetingId, input.revision, segment.idx)}] 段${segment.idx + 1} ${mmss(segment.startMs)}–${mmss(segment.endMs)} ${neutralize(segment.label)}：${neutralize(segment.text)}`,
+  )
+  const chars = citable.reduce((sum, segment) => sum + segment.text.length, 0)
+  const content = lines.join('\n')
+  const payloadDigest = createHash('sha256').update(`r${input.revision}\u0000${content}`, 'utf8').digest('hex')
+  const labels = [...new Set(citable.map(segment => segment.label))]
+  const failed = input.segments.filter(segment => segment.source === 'failed').length
+  const first = citable[0]
+  const last = citable[citable.length - 1]
+  const egressSummary = [
+    `将把会议「${input.meetingName}」的转写文字导出为本机明文文件，并在 DSH 会话里交给${input.target}阅读，用于生成会议纪要。`,
+    '',
+    `发送内容：转写版本 r${input.revision} 中的 ${citable.length} 段发言文字（约 ${chars} 字，含参会者与“小潘（AI 助理）”的发言），`
+      + `连同每段的说话人标签（${labels.slice(0, 6).join('、')}${labels.length > 6 ? ` 等 ${labels.length} 个` : ''}）`
+      + `与时间（${mmss(first.startMs)}–${mmss(last.endMs)}）。模型会自主分段读取该文件。`,
+    `不发送：录音音频、会议名称与知情同意记录、转写失败段（${failed} 段）。`,
+    '',
+    '这份授权只对本场会议的上述版本有效：转写或说话人改动后再生成会重新询问。',
+    '可在会议页随时撤销；撤销后不再发送，但已发送的内容无法从服务商处收回。',
+    '纪要稿回写后仍需你在会议页预览确认才能导出定稿。',
+  ].join('\n')
+  return { ok: true, content, egressSummary, payloadDigest, sentSegments: citable.length, chars }
+}

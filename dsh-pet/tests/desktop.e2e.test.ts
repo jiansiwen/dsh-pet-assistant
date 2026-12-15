@@ -424,7 +424,7 @@ test('通道清单：舞台侧注册的每一条都该在，一条不多', () =>
     'kws-feed', 'audio-consumer-lost', 'tts-playback-receipt', 'barge-in-detected', 'barge-in-metrics',
   ]
   const expectedHandle = [
-    'get-state', 'save-settings', 'chat-send', 'session-get', 'session-command', 'session-start',
+    'get-state', 'save-settings', 'random-actions-set', 'chat-send', 'session-get', 'session-command', 'session-start',
     'doc-roots', 'doc-add-root', 'doc-remove-root', 'doc-forget-dir', 'doc-open', 'doc-explain', 'doc-ask',
     'doc-view-session', 'doc-view-bytes', 'doc-view-page', 'doc-view-resource',
     // 日报工作台窗口的通道在 report-workbench-window 里注册并核对发送方；舞台侧只有打开入口。
@@ -505,7 +505,7 @@ test('通道清单：preload 暴露给渲染层的每条通道，主进程都真
   // preload 里 expose 的 invoke/send 清单。暴露了没人接 = 渲染层调一下 promise 永远悬着，
   // 界面看起来"点了没反应"，而日志上一切正常 —— 这类断裂只有对清单才看得出来。
   const exposed = [
-    'get-state', 'save-settings', 'mouse-state', 'context-menu', 'chat-send', 'speech-stop', 'speech-local',
+    'get-state', 'save-settings', 'random-actions-set', 'mouse-state', 'context-menu', 'chat-send', 'speech-stop', 'speech-local',
     'session-get', 'session-command', 'session-start', 'overlay-state', 'report-workbench-open',
     'team-get', 'team-confirm', 'approval-open', 'asr-begin', 'asr-transcribe', 'asr-record-fallback',
     'asr-stream-feed', 'asr-stream-stop', 'open-report-dir',
@@ -650,9 +650,12 @@ test('右键换形象菜单含本地登记的自定义皮肤：生成形象不�
     const entry = menu.template.find(item => String(item.label ?? '').startsWith('换个形象'))
     assert.ok(entry?.submenu?.some(item => item.label === '哪吒（电影版）'), '自定义皮肤应出现在右键形象菜单')
     assert.ok(entry?.submenu?.some(item => item.label === '国宝熊猫'), '内置三个仍在')
-    const random = menu.template.find(item => String(item.label ?? '').startsWith('随机动作'))
-    assert.ok(random?.submenu?.some(item => item.label === '转身'), '随机候选应跟随当前皮肤的自定义动作（中文标签）')
-    assert.ok(random?.submenu?.some(item => item.label === '插兜swagger走'), '随机候选应跟随当前皮肤的自定义动作（中文标签）')
+    const random = menu.template.find(item => String(item.label ?? '').startsWith('随机动作')) as { click?: () => void } | undefined
+    assert.ok(random?.click, '随机动作改为打开常驻勾选面板（原生 submenu 点一下就收，无法连续勾选）')
+    random.click()
+    const payload = lastSent('open-random-actions') as { candidates: { id: string; label: string }[] }
+    assert.ok(payload.candidates.some(c => c.label === '转身'), '随机候选应跟随当前皮肤的自定义动作（中文标签）')
+    assert.ok(payload.candidates.some(c => c.label === '插兜swagger走'), '随机候选应跟随当前皮肤的自定义动作（中文标签）')
   } finally {
     rmSync(registry, { force: true })
   }

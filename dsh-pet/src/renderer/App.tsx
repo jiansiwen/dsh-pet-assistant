@@ -10,6 +10,7 @@ import AssistantSettings from './AssistantSettings.js'
 import ApprovalSwitchesSettings, { type LocalApprovalFlags } from './ApprovalSwitchesSettings.js'
 import MailSettings from './MailSettings.js'
 import ChatOverlay from './ChatOverlay.js'
+import RandomActionsPanel from './RandomActionsPanel.js'
 import PetSettingsPanel, { FastReplySettings, PresentationSettings, ResidencySettings, WorkEvidenceSettings } from './PetSettingsPanel.js'
 import { EnvironmentCheck } from './FirstRunSettings.js'
 import { useSession } from './useSession.js'
@@ -2833,6 +2834,7 @@ export default function App() {
         feedHover('leave-pet')
       }}>
       {toast && <div className="toast" role="status">{toast}</div>}
+      <RandomActionsPanel />
       {quotaPending > 0 && settingsPage !== 'team' && <div className="member-quota-banner approval-banner" data-interactive role="status">
         <span className="approval-banner-text">{quotaPending} 条成员额度申请待处理</span>
         <button type="button" className="approval-banner-go" onClick={() => setSettingsPage('team')}>打开团队</button>

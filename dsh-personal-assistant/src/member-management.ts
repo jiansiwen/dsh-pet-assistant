@@ -165,6 +165,11 @@ export class MemberManagement {
       /** 会议纪要整理：用指定子助理或默认模型跑单次纯 JSON 总结，不抢成员会话锁。 */
       summarizeMinutes?(input: { prompt: string; model?: { provider: string; model: string }; maxTokens?: number }): Promise<{ reply: string; provider: string; model: string }>
     }
+    /** 会议纪要的 DSH 可见会话：新建专用会话读转写文件写稿；改稿沿用同一条会话。 */
+    minutesSession?: {
+      generate(input: { meetingName: string; transcriptPath: string; revision: number }, signal: AbortSignal): Promise<{ sessionId: string; reply: string }>
+      revise(sessionId: string, instruction: string, signal: AbortSignal): Promise<{ reply: string }>
+    }
     /** 子助理密钥存储（AI 智能体接入）：apiKey 在桥上换 secretId 后即销毁；删除成员时尽力清理密钥条目。 */
     secrets?: { save(input: { id?: string; apiKey: string }): { id: string }; remove?(id: string): void }
   }
@@ -384,6 +389,33 @@ export class MemberManagement {
           return { status: 200, body: { ok: true, reply: out.reply, provider: out.provider, model: out.model } }
         } catch (error) {
           return { status: 503, body: { ok: false, code: 'MINUTES_LLM_FAILED', message: error instanceof Error ? error.message : '纪要模型调用失败' } }
+        }
+      }
+      if (method === 'POST' && pathname === '/companion/v1/meetings/minutes-session') {
+        if (!this.options.minutesSession) return { status: 503, body: { ok: false, code: 'MINUTES_SESSION_UNAVAILABLE', message: 'DSH 纪要会话服务尚未启用' } }
+        const input = z.object({
+          meetingName: z.string().trim().min(1).max(200),
+          transcriptPath: z.string().trim().min(1).max(1000),
+          revision: z.number().int().min(0),
+        }).strict().parse(raw)
+        try {
+          const out = await this.options.minutesSession.generate(input, AbortSignal.timeout(600_000))
+          return { status: 200, body: { ok: true, sessionId: out.sessionId, reply: out.reply } }
+        } catch (error) {
+          return { status: 503, body: { ok: false, code: 'MINUTES_SESSION_FAILED', message: error instanceof Error ? error.message : 'DSH 纪要会话生成失败' } }
+        }
+      }
+      if (method === 'POST' && pathname === '/companion/v1/meetings/minutes-revise') {
+        if (!this.options.minutesSession) return { status: 503, body: { ok: false, code: 'MINUTES_SESSION_UNAVAILABLE', message: 'DSH 纪要会话服务尚未启用' } }
+        const input = z.object({
+          sessionId: z.string().trim().min(1).max(200),
+          instruction: z.string().trim().min(1).max(20_000),
+        }).strict().parse(raw)
+        try {
+          const out = await this.options.minutesSession.revise(input.sessionId, input.instruction, AbortSignal.timeout(600_000))
+          return { status: 200, body: { ok: true, reply: out.reply } }
+        } catch (error) {
+          return { status: 503, body: { ok: false, code: 'MINUTES_SESSION_FAILED', message: error instanceof Error ? error.message : 'DSH 纪要改稿失败' } }
         }
       }
       const notice = /^\/companion\/v1\/members\/mail-notices\/([a-f0-9-]{36})\/acknowledge$/iu.exec(pathname)

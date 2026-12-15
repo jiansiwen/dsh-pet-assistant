@@ -50,23 +50,29 @@ function useStudio() {
 
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
-/** 百炼 Token Plan 视频生成预设：wan3.0-video 参考生视频，密钥留空由用户自填。 */
-const bailianPreset = () => ({
-  id: newId('video'), name: '百炼 Token Plan · wan3.0-video', type: 'async-task',
-  baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com', model: 'wan3.0-video',
-  auth: { headerName: 'authorization', scheme: 'Bearer ' },
-  extraHeaders: { 'X-DashScope-Async': 'enable' },
-  submitPath: '/api/v1/services/aigc/video-generation/video-synthesis',
-  pollPath: '/api/v1/tasks/{{task_id}}',
-  taskIdPath: 'output.task_id', statusPath: 'output.task_status', videoUrlPath: 'output.video_url',
-  failedValues: ['FAILED', 'CANCELED', 'UNKNOWN', 'failed', 'error'],
-  pollIntervalMs: 15000, timeoutMs: 600000,
-  bodyTemplate: {
-    model: '{{model}}',
-    input: { prompt: '{{prompt}}', media: [{ type: 'reference_image', url: '{{image_url}}' }] },
-    parameters: { resolution: '720P', ratio: '1:1', duration: 6, audio: false, prompt_extend: false },
-  },
-})
+/** 百炼 Token Plan 视频预设：同一平台已保存的密钥直接复用，换模型不必重填。 */
+const bailianPreset = (model: string, existing: ProviderBase[]) => {
+  const apiKeyRef = existing.find(p => p.baseUrl.includes('token-plan') && p.auth?.apiKeyRef)?.auth?.apiKeyRef
+  return {
+    id: newId('video'), name: `百炼 Token Plan · ${model}`, type: 'async-task',
+    baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com', model,
+    auth: { headerName: 'authorization', scheme: 'Bearer ', ...(apiKeyRef ? { apiKeyRef } : {}) },
+    extraHeaders: { 'X-DashScope-Async': 'enable' },
+    submitPath: '/api/v1/services/aigc/video-generation/video-synthesis',
+    pollPath: '/api/v1/tasks/{{task_id}}',
+    taskIdPath: 'output.task_id', statusPath: 'output.task_status', videoUrlPath: 'output.video_url',
+    failedValues: ['FAILED', 'CANCELED', 'UNKNOWN', 'failed', 'error'],
+    pollIntervalMs: 15000, timeoutMs: 600000,
+    bodyTemplate: {
+      model: '{{model}}',
+      input: { prompt: '{{prompt}}', media: [{ type: 'reference_image', url: '{{image_url}}' }] },
+      // happywan 用 reference_task_type 声明参考生视频；wan3.0-video 不认这个字段。
+      parameters: model === 'happywan'
+        ? { reference_task_type: 'reference', resolution: '720P', ratio: '1:1', duration: 6, audio: false }
+        : { resolution: '720P', ratio: '1:1', duration: 6, audio: false, prompt_extend: false },
+    },
+  }
+}
 
 function ProviderEditor(props: {
   kind: 'image' | 'video' | 'clone'
@@ -282,9 +288,14 @@ function App() {
         <label>ffmpeg 路径（可选）<input value={config.ffmpegPath ?? ''} onChange={e => setDraft({ ...config, ffmpegPath: e.target.value })} /></label>
         <label>抠像底色（可选）<input value={config.keyColor ?? ''} onChange={e => setDraft({ ...config, keyColor: e.target.value })} placeholder="0x00FF00" /></label>
         <div className="row">
-          <button onClick={() => setDraft({ ...config, video: [...config.video, bailianPreset()] })}>一键添加百炼 Token Plan（wan3.0-video）</button>
+          <button onClick={() => setDraft({ ...config, video: [...config.video, bailianPreset('wan3.0-video', config.video)] })}>一键添加百炼 Token Plan（wan3.0-video）</button>
+          <button onClick={() => setDraft({ ...config, video: [...config.video, bailianPreset('happywan', config.video)] })}>一键添加百炼 Token Plan（happywan 全能参考）</button>
         </div>
-        <p className="muted">添加后在对应视频模型的「API 密钥」栏填你的 sk-sp- 开头密钥并保存配置；密钥加密落盘，配置里只留引用。</p>
+        <p className="muted">
+          添加后在对应视频模型的「API 密钥」栏填你的 sk-sp- 开头密钥并保存配置；密钥加密落盘，配置里只留引用。
+          同一平台已填过密钥会自动复用。happywan 还能吃视频/音频参考：在请求体模板的 input.media 里追加
+          {' {"type":"reference_video","url":"…"} '}或 reference_audio 即可（与首帧图不能混用）。
+        </p>
         {(['image', 'video', 'clone'] as const).map(kind => (
           <section key={kind}>
             <div className="row">
@@ -305,8 +316,17 @@ function App() {
                 onChange={np => setDraft({ ...config, [kind]: config[kind].map((old, j) => j === i ? np : old) })}
                 onRemove={() => setDraft({ ...config, [kind]: config[kind].filter((_, j) => j !== i) })}
                 onTest={() => void run('连通检查', async () => {
+                  // 新建或改过的 provider 还在草稿里，主进程按 id 查磁盘会报"provider 不存在"：先落盘再测。
+                  const saved = await api().saveProviders(config, secrets)
+                  if (!saved.ok) return saved
+                  setDraft(null)
+                  setSecrets({})
                   const r = await api().testProvider(kind, p.id)
-                  if (r.ok) setError(`连通检查：HTTP ${r.value.status}${r.value.ok ? '（可达）' : '（不可达或鉴权失败）'}`)
+                  if (r.ok) {
+                    const { status, ok: reachable } = r.value as { status: number; ok: boolean }
+                    setError(status === 0 ? '连通检查：连不上服务，请检查 baseUrl 与网络'
+                      : `连通检查：服务有响应（HTTP ${status}）${reachable ? '，可达' : '；基址不接受 GET 属正常，能否生成以实际接口为准'}`)
+                  }
                   return r
                 })}
                 onSecret={(ref, value) => setSecrets(s => ({ ...s, [ref]: value }))}

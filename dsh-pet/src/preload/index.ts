@@ -36,6 +36,7 @@ import type {
   MinutesItemPatch,
   PetSettingsPatch,
   PetState,
+  RandomActionsPayload,
   SimpleOkResult,
   SkinOverrides,
   SpeechStatus,
@@ -235,6 +236,12 @@ contextBridge.exposeInMainWorld('petApi', {
   onCharactersChanged: (callback: (characters: SkinOverrides) => void) => {
     subscribe('characters-changed', characters => callback((characters ?? {}) as SkinOverrides))
   },
+  /** 右键"随机动作"打开常驻勾选面板：候选与当前勾选由主进程按当前形象算好送来。 */
+  onOpenRandomActions: (callback: (payload: RandomActionsPayload) => void) => {
+    subscribe('open-random-actions', payload => callback(payload as RandomActionsPayload))
+  },
+  setRandomActions: (assistantId: string, actions: string[]) =>
+    ipcRenderer.invoke('random-actions-set', { assistantId, actions }) as Promise<{ ok: boolean; error?: string }>,
   customSkins: () => ipcRenderer.invoke('custom-skins-list') as Promise<string[]>,
   onCustomSkins: (callback: (ids: string[]) => void) => {
     subscribe('custom-skins-changed', ids => callback((ids ?? []) as string[]))
@@ -377,6 +384,8 @@ contextBridge.exposeInMainWorld('petApi', {
   // 以下五个复用 meeting-minutes 通道（第二个参数是动作），舞台侧 IPC 面不新增通道。
   meetingMinutesGenerate: (meetingId: string) =>
     ipcRenderer.invoke('meeting-minutes', meetingId, { action: 'generate' }) as Promise<MinutesGenerateResult>,
+  meetingMinutesRevise: (meetingId: string, instruction: string) =>
+    ipcRenderer.invoke('meeting-minutes', meetingId, { action: 'revise', instruction }) as Promise<MinutesGenerateResult>,
   meetingMinutesRevokeEgress: (meetingId: string) =>
     ipcRenderer.invoke('meeting-minutes', meetingId, { action: 'revoke-egress' }) as Promise<SimpleOkResult>,
   meetingMinutesEditItem: (meetingId: string, itemId: string, patch: MinutesItemPatch) =>

@@ -34,12 +34,13 @@
 import type { AudioEvent, AudioTransition } from './audio.ts'
 import { matchRecordStopCommand } from './record-stop-command.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
   applyItemPatch,
   asItemPatch,
   buildMinutesPrompt,
+  buildTranscriptExport,
   parseModelReply,
   parseStructured,
   renderStructuredSections,
@@ -80,6 +81,7 @@ import {
   type MeetingStoreDeps,
   type MeetingTrack,
   type MinutesRecord,
+  type MinutesKind,
   type TranscriptMode,
   type TranscriptSegment,
 } from './meeting-store.ts'
@@ -202,6 +204,13 @@ export interface MeetingRecorderDeps {
   readonly egressTarget?: string
   /** 等模型回复的上限，到点中止，结果不采用。默认 180 秒。 */
   readonly summarizeTimeoutMs?: number
+  /**
+   * DSH 可见会话生成纪要：插件新建专用会话、把转写文件路径交给模型自主分段读，
+   * 返回该轮最终回复全文。不注入 = 走旧的隐藏单次模型路径。
+   */
+  readonly minutesSession?: (input: { meetingId: string; meetingName: string; transcriptPath: string; revision: number }, signal: AbortSignal) => Promise<{ ok: boolean; reply?: string; error?: string; sessionId?: string }>
+  /** 改稿：把修改意见发进同一条专用会话，返回修改后的纪要全文。 */
+  readonly reviseMinutesSession?: (sessionId: string, instruction: string, signal: AbortSignal) => Promise<{ ok: boolean; reply?: string; error?: string }>
   /** 演示免门禁：为 true 时，录音不完整/有缺口或未知也允许生成、导出与保存纪要。 */
   readonly allowIncompleteAudio?: () => boolean
   /** 演示加速：为 true 时跳过耗时的会后声纹重分人，直接按音轨复用录音实时字幕，几秒完成转写。 */
@@ -353,6 +362,8 @@ export type MinutesView = Omit<MinutesRecord, 'structured'> & {
 export interface MeetingMinutesView {
   readonly ok: true
   readonly minutes: MinutesView | null
+  /** DSH 纪要专用会话绑定（改稿用）；旧链路为 null。 */
+  readonly session: { sessionId: string; revision: number } | null
   /** 本场会议的数据去向授权：当前是否有效、当时同意的原文、历史事件（不含原文）。 */
   readonly egress: {
     readonly active: { readonly at: number; readonly revision: number | null; readonly summary: string } | null
@@ -360,7 +371,7 @@ export interface MeetingMinutesView {
     readonly undecryptable?: true
   }
   /** 模型是否接入（summarize 与 confirmEgress 都注入才算），以及这场会议是否正在生成。 */
-  readonly model: { readonly available: boolean; readonly generating: boolean }
+  readonly model: { readonly available: boolean; readonly generating: boolean; readonly viaDsh: boolean }
   /** 当前转写版本。 */
   readonly revision: number
 }
@@ -1568,7 +1579,12 @@ export class MeetingRecorder {
         history: egress.events.map(event => ({ type: event.type, at: event.at, ...(event.revision !== undefined ? { revision: event.revision } : {}) })),
         ...(egress.undecryptable === true ? { undecryptable: true as const } : {}),
       },
-      model: { available: this.deps.summarize !== undefined && this.deps.confirmEgress !== undefined, generating: this.minutesJobs.has(meetingId) },
+      model: {
+        available: (this.deps.minutesSession !== undefined || this.deps.summarize !== undefined) && this.deps.confirmEgress !== undefined,
+        generating: this.minutesJobs.has(meetingId),
+        viaDsh: this.deps.minutesSession !== undefined,
+      },
+      session: this.store.getMinutesSession(meetingId),
       revision: meeting.segmentsRevision,
     }
   }
@@ -1629,7 +1645,7 @@ export class MeetingRecorder {
     return result
   }
 
-  exportMinutes(meetingId: string): { ok: true; content: string; digest: string; confirmedAt: number; kind: 'local' | 'model' } | { ok: false; error: string } {
+  exportMinutes(meetingId: string): { ok: true; content: string; digest: string; confirmedAt: number; kind: MinutesKind } | { ok: false; error: string } {
     const meeting = this.store.getMeeting(meetingId)
     if (meeting === null) return { ok: false, error: '没有这场会议' }
     const integrity = this.getRecordingIntegrity(meetingId)
@@ -1879,6 +1895,64 @@ export class MeetingRecorder {
    * 解析 JSON（非法即如实失败）→ 逐条来源校验 → 写库（模型版，旧确认随 digest 改变而失效）。
    * 任何一步失败，库里的纪要原样不动（通常是本地模板版）。
    */
+  /** 转写明文导出到会议目录：只在本机落盘，外发授权通过后才交给 DSH 会话阅读。 */
+  private writeTranscriptFile(meetingId: string, revision: number, content: string): { ok: true; path: string } | { ok: false; error: string } {
+    try {
+      const dir = path.join(this.deps.userDataDir, 'meetings', meetingId)
+      mkdirSync(dir, { recursive: true })
+      const file = path.join(dir, `transcript-r${revision}.md`)
+      writeFileSync(file, `# 转写：${meetingId} r${revision}\n\n${content}\n`, 'utf8')
+      return { ok: true, path: file }
+    } catch (error) {
+      return { ok: false, error: `转写文件导出失败：${error instanceof Error ? error.message : String(error)}` }
+    }
+  }
+
+  /** 改稿：意见发进同一条 DSH 专用会话，改完回写新草稿（旧确认随之失效）。 */
+  async reviseMinutes(meetingId: string, instruction: string, opts: { userInitiated: true }): Promise<MinutesGenerateResult> {
+    const refuse = (error: string, sent = false): MinutesGenerateResult => ({ ok: false, error, sent })
+    if (opts?.userInitiated !== true) return refuse('改稿必须由你在会议页亲手发起')
+    const text = instruction.trim()
+    if (text === '') return refuse('改稿意见不能为空')
+    const meeting = this.store.getMeeting(meetingId)
+    if (meeting === null) return refuse('没有这场会议')
+    if (meeting.state === 'recording' || this.active?.meetingId === meetingId) return refuse('会议还在录制中')
+    if (this.minutesJobs.has(meetingId)) return refuse('这场会议的纪要正在生成')
+    const record = this.store.getMinutes(meetingId)
+    if (record === null || record.kind !== 'dsh') return refuse('只有 DSH 会话生成的纪要才能在这里改稿')
+    const session = this.store.getMinutesSession(meetingId)
+    if (session === null) return refuse('纪要会话绑定缺失，请重新生成')
+    if (session.revision < meeting.segmentsRevision) return refuse('转写已修改，旧会话稿过期；请重新生成')
+    const revise = this.deps.reviseMinutesSession
+    if (revise === undefined) return refuse('改稿服务不可用')
+    if (this.store.getEgress(meetingId).active === null) return refuse('授权已撤销，不能继续把会议文字发给模型')
+    const controller = new AbortController()
+    this.minutesJobs.set(meetingId, controller)
+    try {
+      const timer = setTimeout(() => controller.abort(new Error('等 DSH 改稿回复超时')), this.deps.summarizeTimeoutMs ?? 600_000)
+      timer.unref?.()
+      let out: { ok: boolean; reply?: string; error?: string }
+      try {
+        out = await revise(session.sessionId, text, controller.signal)
+      } catch (error) {
+        out = { ok: false, error: error instanceof Error ? error.message : String(error) }
+      } finally {
+        clearTimeout(timer)
+      }
+      if (controller.signal.aborted) return refuse('已中止，改稿结果不采用；纪要保持原样', true)
+      if (!out.ok || typeof out.reply !== 'string' || out.reply.trim() === '') return refuse(`DSH 改稿失败：${out.error ?? '没有回复'}；纪要保持原样`, true)
+      if (this.store.getMeeting(meetingId)?.segmentsRevision !== meeting.segmentsRevision) return refuse('转写在改稿期间被修改，结果未采用；请重新生成', true)
+      if (this.store.getEgress(meetingId).active === null) return refuse('授权在改稿期间被撤销，结果未采用', true)
+      const saved = this.store.saveMinutes(meetingId, out.reply.trim(), meeting.segmentsRevision, { kind: 'dsh', structured: null })
+      if (!saved.ok) return refuse(`纪要没能保存：${saved.error}`, true)
+      this.store.setMinutesSession(meetingId, session.sessionId, meeting.segmentsRevision)
+      this.broadcast()
+      return { ok: true, kept: 0, rejected: 0, prompted: false, sent: true }
+    } finally {
+      this.minutesJobs.delete(meetingId)
+    }
+  }
+
   async generateModelMinutes(meetingId: string, opts: { userInitiated: true }): Promise<MinutesGenerateResult> {
     const refuse = (error: string, sent = false): MinutesGenerateResult => ({ ok: false, error, sent })
     if (opts?.userInitiated !== true) return refuse('用模型生成纪要必须由你在会议页亲手发起')
@@ -1894,10 +1968,64 @@ export class MeetingRecorder {
     if (meeting.undecryptable === true) return refuse('会议信息不可解密，不发送')
     const summarize = this.deps.summarize
     const confirmEgress = this.deps.confirmEgress
-    if (summarize === undefined) return refuse('模型不可用（没有接入模型服务）；纪要保持本地模板版（未经模型）')
+    if (summarize === undefined && this.deps.minutesSession === undefined) return refuse('模型不可用（没有接入模型服务）；纪要保持本地模板版（未经模型）')
     if (confirmEgress === undefined) return refuse('没有可用的授权确认方式，不发送；纪要保持本地模板版（未经模型）')
     const revision = meeting.segmentsRevision
     const segments = this.store.getSegments(meetingId)
+    const viaDsh = this.deps.minutesSession
+    if (viaDsh !== undefined) {
+      const exported = buildTranscriptExport({ meetingId, meetingName: meeting.name, revision, segments, target: this.deps.egressTarget ?? DEFAULT_EGRESS_TARGET })
+      if (!exported.ok) return refuse(exported.error)
+      const controller = new AbortController()
+      this.minutesJobs.set(meetingId, controller)
+      try {
+        const existing = this.store.getEgress(meetingId).active
+        const covered = existing !== null && existing.revision === revision && existing.payloadDigest === exported.payloadDigest
+        let prompted = false
+        if (!covered) {
+          prompted = true
+          let agreed = false
+          try {
+            agreed = (await confirmEgress(exported.egressSummary)) === true
+          } catch {
+            agreed = false
+          }
+          if (controller.signal.aborted) return refuse('已中止，没有发送')
+          if (!agreed) {
+            this.store.recordEgress(meetingId, { type: 'denied', at: this.now() })
+            return refuse('你没有同意发送：本场会议的文字没有发给任何模型，纪要保持原样')
+          }
+          const recorded = this.store.recordEgress(meetingId, { type: 'granted', at: this.now(), revision, payloadDigest: exported.payloadDigest, summary: exported.egressSummary })
+          if (!recorded.ok) return refuse(`授权没能记录（${recorded.error}），不发送`)
+        }
+        if (this.store.getMeeting(meetingId)?.segmentsRevision !== revision) return refuse('转写在你确认期间被修改，没有发送；请重新生成')
+        const grant = this.store.getEgress(meetingId).active
+        if (grant === null || grant.revision !== revision || grant.payloadDigest !== exported.payloadDigest) return refuse('授权已撤销，没有发送')
+        const file = this.writeTranscriptFile(meetingId, revision, exported.content)
+        if (!file.ok) return refuse(file.error)
+        const timer = setTimeout(() => controller.abort(new Error('等 DSH 纪要会话回复超时')), this.deps.summarizeTimeoutMs ?? 600_000)
+        timer.unref?.()
+        let out: { ok: boolean; reply?: string; error?: string; sessionId?: string }
+        try {
+          out = await viaDsh({ meetingId, meetingName: meeting.name, transcriptPath: file.path, revision }, controller.signal)
+        } catch (error) {
+          out = { ok: false, error: error instanceof Error ? error.message : String(error) }
+        } finally {
+          clearTimeout(timer)
+        }
+        if (controller.signal.aborted) return refuse('已中止，模型结果不采用；纪要保持原样', true)
+        if (!out.ok || typeof out.reply !== 'string' || out.reply.trim() === '') return refuse(`DSH 纪要会话失败：${out.error ?? '没有回复'}；纪要保持原样`, true)
+        if (this.store.getMeeting(meetingId)?.segmentsRevision !== revision) return refuse('转写在生成期间被修改，模型结果基于旧版本，未采用；请重新生成', true)
+        if (this.store.getEgress(meetingId).active === null) return refuse('授权在生成期间被撤销，模型结果未采用', true)
+        const saved = this.store.saveMinutes(meetingId, out.reply.trim(), revision, { kind: 'dsh', structured: null })
+        if (!saved.ok) return refuse(`纪要没能保存：${saved.error}`, true)
+        if (typeof out.sessionId === 'string' && out.sessionId !== '') this.store.setMinutesSession(meetingId, out.sessionId, revision)
+        this.broadcast()
+        return { ok: true, kept: 0, rejected: 0, prompted, sent: true }
+      } finally {
+        this.minutesJobs.delete(meetingId)
+      }
+    }
     const build = buildMinutesPrompt({
       meetingId,
       meetingName: meeting.name,
@@ -2042,6 +2170,8 @@ export function createMeetingRecorder(deps: {
   now?: () => number
   flushTimeoutMs?: number
   summarize?: MeetingSummarizeFn
+  minutesSession?: MeetingRecorderDeps['minutesSession']
+  reviseMinutesSession?: MeetingRecorderDeps['reviseMinutesSession']
   confirmEgress?: MeetingConfirmEgressFn
   egressTarget?: string
   allowIncompleteAudio?: () => boolean
@@ -2060,6 +2190,8 @@ export function createMeetingRecorder(deps: {
     ...(deps.now !== undefined ? { now: deps.now } : {}),
     ...(deps.flushTimeoutMs !== undefined ? { flushTimeoutMs: deps.flushTimeoutMs } : {}),
     ...(deps.summarize !== undefined ? { summarize: deps.summarize } : {}),
+    ...(deps.minutesSession !== undefined ? { minutesSession: deps.minutesSession } : {}),
+    ...(deps.reviseMinutesSession !== undefined ? { reviseMinutesSession: deps.reviseMinutesSession } : {}),
     ...(deps.confirmEgress !== undefined ? { confirmEgress: deps.confirmEgress } : {}),
     ...(deps.egressTarget !== undefined ? { egressTarget: deps.egressTarget } : {}),
     ...(deps.allowIncompleteAudio !== undefined ? { allowIncompleteAudio: deps.allowIncompleteAudio } : {}),
@@ -2215,6 +2347,11 @@ export function registerMeetingIpc(deps: MeetingIpcDeps): void {
     switch (value.action) {
       case 'generate':
         return recorder.generateModelMinutes(id, { userInitiated: true })
+      case 'revise': {
+        const instruction = asString((value as { instruction?: unknown }).instruction)
+        if (instruction === null) return { ok: false, error: '参数不对' }
+        return recorder.reviseMinutes(id, instruction, { userInitiated: true })
+      }
       case 'revoke-egress':
         return recorder.revokeEgress(id)
       case 'edit': {

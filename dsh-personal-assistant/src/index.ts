@@ -91,6 +91,7 @@ import { configureChannelAgent } from './channel-agent-settings.ts'
 import { MemberRuntime } from './member-runtime.ts'
 import { MemberMemory } from './member-memory.ts'
 import { MemberAssistant } from './member-assistant.ts'
+import { MinutesSessionService } from './minutes-session.ts'
 import { MemberManagement } from './member-management.ts'
 import { mailTopicKey, MUTE_MAIL } from './member-feedback.ts'
 import { MailWatcher, mailWatchAccountKey, readMailImapConfig, readUnreadMail } from './mail-watch.ts'
@@ -1337,6 +1338,8 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     return next()
   }, { prepend: true })
   const memberAssistant = new MemberAssistant({ ctx: ctx as never, defaultModel: () => resolveDefaultModel(home), log })
+  const minutesSession = new MinutesSessionService({ ctx: ctx as never, defaultModel: () => resolveDefaultModel(home), cwd: () => memberCwd() })
+  ctx.effect(() => () => { void minutesSession.dispose() }, 'personal-assistant:minutes-session')
   const mailMember = () => {
     const member = teamStore.directory.list().find(item => item.enabled && item.capabilities.includes('mail'))
     return member ? { id: member.assistantId, name: member.displayName } : null
@@ -1932,7 +1935,7 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
       }
     },
     defaultModel: () => resolveDefaultModel(home), changed: () => bridge.notifyApprovalSnapshot(),
-    activeTasks: id => teamStore.activeTaskCount(id), assistant: memberAssistant,
+    activeTasks: id => teamStore.activeTaskCount(id), assistant: memberAssistant, minutesSession,
     mailNoticeAttention: () => {
       const mail = readMailImapConfig(home)
       return mail ? teamStore.mailNoticeAttention(mailWatchAccountKey(mail), null) : []

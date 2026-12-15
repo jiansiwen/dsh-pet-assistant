@@ -4629,14 +4629,51 @@ function setCharacterSkin(target: MenuTarget, skin: string): void {
   sendToRenderer('characters-changed', next)
 }
 
-/** 右键"随机动作"勾选：只随机勾选的动作；持久化到 characters[assistantId].randomActions。 */
-function setCharacterRandomAction(target: MenuTarget, action: string, on: boolean): void {
-  const current = loadSettings().characters ?? {}
-  const prev = current[target.assistantId]?.randomActions ?? [...DEFAULT_RANDOM_ACTIONS]
-  const nextList = on ? [...new Set([...prev, action])] : prev.filter(a => a !== action)
-  const next = { ...current, [target.assistantId]: { ...current[target.assistantId], skin: current[target.assistantId]?.skin ?? resolveSkinFor(target), randomActions: nextList } }
-  saveSettings({ characters: next })
-  sendToRenderer('characters-changed', next)
+/** 随机动作候选与当前勾选：右键入口与常驻勾选面板共用一份。 */
+function randomActionState(target: MenuTarget): { candidates: string[]; checked: string[] } {
+  const stored = loadSettings().characters?.[target.assistantId]?.skin
+  const skinNow = stored ?? target.skin ?? 'panda'
+  const customActions = listCustomSkins(app.getPath('userData')).find(s => s.id === skinNow)?.actions ?? []
+  return {
+    candidates: [...new Set([...RANDOM_CANDIDATES, ...customActions])],
+    checked: loadSettings().characters?.[target.assistantId]?.randomActions ?? [...DEFAULT_RANDOM_ACTIONS],
+  }
+}
+
+/** 原生菜单点一下就收，连续勾选会逼用户反复右键；改开渲染层常驻面板，勾多少下都不关。 */
+function openRandomActionsPanel(target: MenuTarget): void {
+  const { candidates, checked } = randomActionState(target)
+  sendToRenderer('open-random-actions', {
+    assistantId: target.assistantId,
+    displayName: target.displayName || '这个角色',
+    candidates: candidates.map(action => ({ id: action, label: ACTION_LABELS[action] ?? action })),
+    checked,
+  })
+}
+
+/** 面板勾选落盘：与工作台同一条裁决（动作必须属于当前形象），落盘后广播舞台同步。 */
+async function applyRandomActions(assistantId: string, actions: readonly string[]): Promise<{ ok: boolean; error?: string }> {
+  const settings = loadSettings()
+  const customSkins = listCustomSkins(app.getPath('userData'))
+  const members = await fetchMemberProfiles()
+  const view = buildPetConfigView({
+    stageVisible: host?.getState().stageVisible ?? true,
+    members, settings, customSkins,
+  })
+  const outcome = applyPetConfigChange({ kind: 'actions', assistantId, value: actions.join(',') }, {
+    characters: settings.characters,
+    customSkins,
+    knownCharacters: view.characters.map(character => character.assistantId),
+    stepDownMembers: settings.stepDownMembers ?? [],
+    stageVisible: host?.getState().stageVisible ?? true,
+    effectiveSkins: Object.fromEntries(view.characters.map(character => [character.assistantId, character.skin])),
+  })
+  if (!outcome.ok) return { ok: false, error: outcome.error }
+  if (outcome.characters !== undefined) {
+    saveSettings({ characters: outcome.characters })
+    sendToRenderer('characters-changed', outcome.characters)
+  }
+  return { ok: true }
 }
 function resolveSkinFor(target: MenuTarget): string {
   return target.skin || 'panda'
@@ -4683,19 +4720,9 @@ function buildContextMenu(target: MenuTarget | null): Menu {
         { label: '形象与音色工作室…', click: () => assetStudio?.open() },
       ],
     })
-    const randomNow = loadSettings().characters?.[target.assistantId]?.randomActions ?? [...DEFAULT_RANDOM_ACTIONS]
-    // 候选跟随当前形象：内置生活动作 + 该皮肤登记的自定义动作（帧序列/透明 webm）。
-    const skinNow = stored ?? target.skin ?? 'panda'
-    const customActions = listCustomSkins(app.getPath('userData')).find(s => s.id === skinNow)?.actions ?? []
-    const randomCandidates = [...new Set([...RANDOM_CANDIDATES, ...customActions])]
     items.push({
-      label: '随机动作（只随机勾选的）',
-      submenu: randomCandidates.map(action => ({
-        label: ACTION_LABELS[action] ?? action,
-        type: 'checkbox' as const,
-        checked: randomNow.includes(action),
-        click: (item: { checked: boolean }) => setCharacterRandomAction(target, action, item.checked),
-      })),
+      label: '随机动作（只随机勾选的）…',
+      click: () => openRandomActionsPanel(target),
     })
     if (target.assistantId !== 'member-tangseng') {
       const steppedDown = (loadSettings().stepDownMembers ?? []).includes(target.assistantId)
@@ -4922,6 +4949,31 @@ function registerIpc(): void {
         /* 接口不可达时尝试旧路径兜底 */
       }
       return bridge.chat(prompt, assistantId, signal, undefined, sessionState?.bindingId)
+    },
+    // 纪要改走 DSH 可见会话：插件新建专用会话、模型自主分段读转写文件，过程在 DSH 窗口可见。
+    minutesSession: async (input, signal) => {
+      try {
+        const res = await bridge.companionRequest('POST', '/companion/v1/meetings/minutes-session',
+          { meetingName: input.meetingName, transcriptPath: input.transcriptPath, revision: input.revision }, 'owner', 600_000, signal)
+        const body = res.body as { ok?: unknown; reply?: unknown; error?: unknown; sessionId?: unknown; message?: unknown } | null
+        if (res.status === 200 && body?.ok === true && typeof body.reply === 'string') {
+          return { ok: true, reply: body.reply, ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}) }
+        }
+        return { ok: false, error: typeof body?.error === 'string' ? body.error : typeof body?.message === 'string' ? body.message : `DSH 纪要会话接口返回 ${res.status}` }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    },
+    reviseMinutesSession: async (sessionId: string, instruction: string, signal: AbortSignal) => {
+      try {
+        const res = await bridge.companionRequest('POST', '/companion/v1/meetings/minutes-revise',
+          { sessionId, instruction }, 'owner', 600_000, signal)
+        const body = res.body as { ok?: unknown; reply?: unknown; error?: unknown; message?: unknown } | null
+        if (res.status === 200 && body?.ok === true && typeof body.reply === 'string') return { ok: true, reply: body.reply }
+        return { ok: false, error: typeof body?.error === 'string' ? body.error : typeof body?.message === 'string' ? body.message : `DSH 改稿接口返回 ${res.status}` }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
     },
     allowIncompleteAudio: () => loadSettings().meetingIntegrityBypass === true,
     fastTranscribe: () => loadSettings().meetingFastTranscribe === true,
@@ -5792,6 +5844,18 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
       contextMenuOpen = false
       dismissAfter = Date.now()
     } })
+  })
+
+  ipcMain.handle('random-actions-set', async (event, input: unknown) => {
+    if (!stageSender(event)) return { ok: false, error: '来源不可信' }
+    const raw = (input ?? {}) as { assistantId?: unknown; actions?: unknown }
+    if (typeof raw.assistantId !== 'string' || !raw.assistantId) return { ok: false, error: '缺少角色' }
+    if (!Array.isArray(raw.actions) || raw.actions.some(a => typeof a !== 'string')) return { ok: false, error: '动作清单不合法' }
+    try {
+      return await applyRandomActions(raw.assistantId, raw.actions as string[])
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
   })
 
   ipcMain.on('overlay-state', (event, value: unknown) => {

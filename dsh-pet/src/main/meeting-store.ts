@@ -288,7 +288,7 @@ function validPresentation(value: unknown): value is MeetingPresentationRecord {
     && Number.isSafeInteger(record.updatedAt) && Number(record.updatedAt) >= 0
 }
 
-export type MinutesKind = 'local' | 'model'
+export type MinutesKind = 'local' | 'model' | 'dsh'
 
 /**
  * 数据去向授权的一条事件（M4-06）。granted 记下当时展示给用户的那段话（发什么、发给谁），
@@ -408,6 +408,11 @@ CREATE TABLE IF NOT EXISTS minutes_artifacts (
   data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_minutes_artifacts_meeting ON minutes_artifacts(meetingId);
+CREATE TABLE IF NOT EXISTS minutes_sessions (
+  meetingId TEXT PRIMARY KEY,
+  sessionId TEXT NOT NULL,
+  revision INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meeting_presentations (
   id TEXT PRIMARY KEY,
   revision INTEGER NOT NULL,
@@ -1310,7 +1315,7 @@ export class MeetingStore {
     const revision = Number(row.revision)
     const state = String(row.state) as 'draft' | 'confirmed'
     const confirmedAt = row.confirmedAt === null ? null : Number(row.confirmedAt)
-    const kind: MinutesKind = row.kind === 'model' ? 'model' : 'local'
+    const kind: MinutesKind = row.kind === 'model' ? 'model' : row.kind === 'dsh' ? 'dsh' : 'local'
     const rowKey = minutesRowKey(meetingId, revision)
     const unreadable: MinutesRecord = { revision, content: UNDECRYPTABLE_TEXT, digest: '', state, confirmedAt, kind, structured: null, undecryptable: true }
     const content = this.readField(row.content, 'minutes', 'content', rowKey)
@@ -1435,6 +1440,19 @@ export class MeetingStore {
    * 拒绝的情形（返回 ok:false，不动库）：密钥不可用；已有纪要不可解密（覆盖等于销毁可能
    * 还救得回的数据）；会议名/同意记录/转写段里有不可解密的——那样生成的纪要里是占位文本。
    */
+  /** DSH 纪要专用会话绑定：改稿沿用它；转写版本变化后旧会话稿视为过期。 */
+  setMinutesSession(meetingId: string, sessionId: string, revision: number): void {
+    this.db
+      .prepare('INSERT INTO minutes_sessions (meetingId, sessionId, revision) VALUES (?, ?, ?) ON CONFLICT(meetingId) DO UPDATE SET sessionId = excluded.sessionId, revision = excluded.revision')
+      .run(meetingId, sessionId, revision)
+  }
+
+  getMinutesSession(meetingId: string): { sessionId: string; revision: number } | null {
+    const row = this.db.prepare('SELECT sessionId, revision FROM minutes_sessions WHERE meetingId = ?').get(meetingId) as
+      | { sessionId: string; revision: number } | undefined
+    return row ?? null
+  }
+
   saveMinutes(
     meetingId: string,
     content: string,

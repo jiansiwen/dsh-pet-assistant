@@ -132,3 +132,31 @@ test('百炼形状：自定义请求头、GET 轮询、参考图注入 media 数
   assert.equal(seen[1].headers['X-DashScope-Async'], undefined)
   assert.ok(seen[1].url.endsWith('/api/v1/tasks/t-9'))
 })
+
+test('happywan 形状：参考任务类型与模型名透传，轮询仍不带异步头', async () => {
+  const seen: { method: string; headers: Record<string, string>; body?: any }[] = []
+  const store = new MediaProviderStore(tmp(), {
+    key: () => KEY,
+    fetch: fakeFetch((_url, init) => {
+      seen.push({ method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined })
+      return init.method === 'POST' ? { output: { task_id: 't-h' } } : { output: { task_status: 'SUCCEEDED', video_url: 'https://cdn/h.mp4' } }
+    }),
+  })
+  store.putSecret('hw', 'sk-sp-test')
+  const provider: VideoProviderConfig = {
+    id: 'hw', name: '百炼 happywan', type: 'async-task', baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com', model: 'happywan',
+    auth: { apiKeyRef: 'hw' }, extraHeaders: { 'X-DashScope-Async': 'enable' },
+    submitPath: '/api/v1/services/aigc/video-generation/video-synthesis', pollPath: '/api/v1/tasks/{{task_id}}',
+    bodyTemplate: {
+      model: '{{model}}',
+      input: { prompt: '{{prompt}}', media: [{ type: 'reference_image', url: '{{image_url}}' }] },
+      parameters: { reference_task_type: 'reference', resolution: '720P', ratio: '1:1', duration: 6, audio: false },
+    },
+  }
+  assert.equal((await submitVideo(store, provider, { prompt: '敲电脑', imageUrl: 'data:image/jpeg;base64,AA' })).taskId, 't-h')
+  assert.equal(seen[0].body.model, 'happywan')
+  assert.equal(seen[0].body.parameters.reference_task_type, 'reference')
+  assert.deepEqual(seen[0].body.input.media, [{ type: 'reference_image', url: 'data:image/jpeg;base64,AA' }])
+  assert.deepEqual(await pollVideo(store, provider, 't-h'), { state: 'succeeded', url: 'https://cdn/h.mp4' })
+  assert.equal(seen[1].headers['X-DashScope-Async'], undefined)
+})

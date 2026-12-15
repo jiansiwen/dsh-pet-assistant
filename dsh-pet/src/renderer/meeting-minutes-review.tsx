@@ -41,6 +41,7 @@ interface EditDraft {
 export default function MeetingMinutesReview({ api, meetingId, result, revision, onLocate, onChanged, onNotice }: MeetingMinutesReviewProps) {
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState<EditDraft | null>(null)
+  const [reviseText, setReviseText] = useState('')
 
   const run = useCallback(async <T extends { ok: boolean; error?: string }>(action: () => Promise<T>, okMessage: string | ((value: T) => string)) => {
     setBusy(true)
@@ -62,7 +63,8 @@ export default function MeetingMinutesReview({ api, meetingId, result, revision,
 
   const minutes = result?.minutes ?? null
   const egress = result?.egress ?? null
-  const model = result?.model ?? { available: false, generating: false }
+  const model = result?.model ?? { available: false, generating: false, viaDsh: false }
+  const session = result?.session ?? null
   const structured = minutes?.kind === 'model' ? minutes.structured : null
   const stale = minutes !== null && (minutes.stale || (structured !== null && structured.basedOnRevision !== revision))
   const kept = structured?.items.filter(item => item.status === 'kept') ?? []
@@ -73,9 +75,24 @@ export default function MeetingMinutesReview({ api, meetingId, result, revision,
     void run(
       () => api.meetingMinutesGenerate(meetingId),
       outcome => outcome.ok
-        ? `模型纪要已生成：保留 ${outcome.kept} 条${outcome.rejected > 0 ? `，${outcome.rejected} 条无来源/无法核对已剔除` : ''}。请逐条核对后再确认。`
+        ? model.viaDsh
+          ? '纪要稿已回写：请在下方预览核对后确认；也可在 DSH 窗口里继续追问改稿。'
+          : `模型纪要已生成：保留 ${outcome.kept} 条${outcome.rejected > 0 ? `，${outcome.rejected} 条无来源/无法核对已剔除` : ''}。请逐条核对后再确认。`
         : '',
     )
+  }
+
+  const revise = (): void => {
+    const instruction = reviseText.trim()
+    if (instruction === '') {
+      onNotice('先写改稿意见，再发给 DSH 会话')
+      return
+    }
+    void run(
+      () => api.meetingMinutesRevise(meetingId, instruction),
+      outcome => outcome.ok ? '改稿已回写为新草稿：旧确认已失效，请重新核对后确认。' : '',
+    )
+    setReviseText('')
   }
 
   const copyFinal = async (): Promise<void> => {
@@ -220,9 +237,9 @@ export default function MeetingMinutesReview({ api, meetingId, result, revision,
 
       <div className="meeting-edit-row">
         <button type="button" className="meeting-btn" disabled={!model.available || generating} onClick={generate}>
-          {generating ? '生成中…' : '用模型生成纪要'}
+          {generating ? '生成中…' : model.viaDsh ? '生成会议纪要（DSH 会话）' : '用模型生成纪要'}
         </button>
-        {minutes?.kind === 'model' && (
+        {(minutes?.kind === 'model' || minutes?.kind === 'dsh') && (
           <button type="button" className="meeting-btn" disabled={generating} onClick={() => void run(() => api.meetingMinutesUseLocal(meetingId), '已改回本地模板版（未经模型）')}>
             改回本地模板版
           </button>
@@ -230,9 +247,26 @@ export default function MeetingMinutesReview({ api, meetingId, result, revision,
       </div>
       <p className="meeting-hint">
         {model.available
-          ? '点击后会先弹出系统对话框，写明将发送本场会议的哪些文字、发给谁；你同意后才发送，拒绝则什么都不发。'
+          ? model.viaDsh
+            ? '点击后先弹系统对话框写明发送哪些文字；同意后把转写导出为本机文件，并在 DSH 新建一条专用会话交给模型自主分段阅读、写稿，过程在 DSH 窗口可见。拒绝则什么都不发。'
+            : '点击后会先弹出系统对话框，写明将发送本场会议的哪些文字、发给谁；你同意后才发送，拒绝则什么都不发。'
           : '模型不可用：保留本地模板版纪要（未经模型）。'}
       </p>
+      {minutes?.kind === 'dsh' && session !== null && (
+        <div className="meeting-edit-row">
+          <textarea
+            className="meeting-input"
+            rows={2}
+            value={reviseText}
+            disabled={generating}
+            placeholder="改稿意见，例如：把待办表补上责任人；摘要再具体一点"
+            onChange={event => setReviseText(event.target.value)}
+          />
+          <button type="button" className="meeting-btn" disabled={generating} onClick={revise}>
+            继续改稿（DSH 会话）
+          </button>
+        </div>
+      )}
 
       {minutes === null ? (
         <p className="meeting-hint">纪要还没有生成（转写完成后自动生成本地模板版草稿）。</p>

@@ -59,6 +59,14 @@ export type SettingsPage =
 
 export type { CompanionState, MeetingConsentInput, MeetingRuntimeState, MinutesRecord, SkinOverrides, TranscriptSegment }
 
+/** 右键"随机动作"常驻勾选面板的开场数据：候选跟随当前形象，勾选为当前设置。 */
+export interface RandomActionsPayload {
+  assistantId: string
+  displayName: string
+  candidates: { id: string; label: string }[]
+  checked: string[]
+}
+
 export interface PetPosition {
   x: number
   y: number
@@ -548,6 +556,7 @@ export interface MeetingMinutesResult {
   readonly minutes?: MinutesView | null
   readonly egress?: MeetingMinutesView['egress']
   readonly model?: MeetingMinutesView['model']
+  readonly session?: { sessionId: string; revision: number } | null
   readonly revision?: number
 }
 
@@ -558,7 +567,7 @@ export interface MeetingMinutesExportResult {
   readonly content?: string
   readonly digest?: string
   readonly confirmedAt?: number
-  readonly kind?: 'local' | 'model'
+  readonly kind?: 'local' | 'model' | 'dsh'
 }
 
 export interface MeetingMinutesFileResult {
@@ -753,6 +762,10 @@ export interface PetApi extends MemberApi, RolePresetApi {
   setPresentationMode(on: boolean): void
   /** 某个角色的形象被改了（右键菜单）：主进程广播整张表，界面据此立刻换图。 */
   onCharactersChanged(callback: (characters: SkinOverrides) => void): void
+  /** 右键"随机动作"：打开常驻勾选面板（不随点击关闭），候选与当前勾选随 payload 送来。 */
+  onOpenRandomActions(callback: (payload: RandomActionsPayload) => void): void
+  /** 面板勾选落盘：与工作台同一条裁决，成功后主进程广播 characters-changed。 */
+  setRandomActions(assistantId: string, actions: string[]): Promise<{ ok: boolean; error?: string }>
   /** 生成流水线登记的自定义皮肤（id+动作清单，启动时读一次）。 */
   customSkins(): Promise<{ id: string; actions?: string[] }[]>
   /** 自定义皮肤登记变化：渲染层注册 id/动作并清素材缓存后重挂舞台。 */
@@ -876,6 +889,7 @@ export interface PetApi extends MemberApi, RolePresetApi {
    * 拒绝时一个字都不发。输出逐条校验来源，校验不过的条目标"已剔除"、不进入定稿。
    */
   meetingMinutesGenerate(meetingId: string): Promise<MinutesGenerateResult>
+  meetingMinutesRevise(meetingId: string, instruction: string): Promise<MinutesGenerateResult>
   /** 撤销本场会议的数据去向授权（之后再生成要重新同意）。 */
   meetingMinutesRevokeEgress(meetingId: string): Promise<SimpleOkResult>
   /** 改模型纪要的一条：文字、负责人、期限（null = 清回待确认）。旧确认随之失效。 */

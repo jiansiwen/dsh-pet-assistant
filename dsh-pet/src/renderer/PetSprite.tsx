@@ -307,7 +307,8 @@ export default function PetSprite({
   const effective = dragging && canGrab ? 'grab' : action
   // 自定义皮肤的自有动作（帧序列/透明 webm）按"播一整轮"处理：不循环、播完触发完成回调，
   // 避免随机动作被 hold 定时器掐断或无限循环。
-  const isCustomAction = Boolean(effective) && isCustomSkinId(skin) && customActionsFor(skin).includes(effective as string)
+  // 敲键盘是工作期间的持续状态，登记在皮肤里也要循环：播一轮就完成会提前收电脑站起来。
+  const isCustomAction = Boolean(effective) && effective !== 'write' && isCustomSkinId(skin) && customActionsFor(skin).includes(effective as string)
   const frameList = effective ? frames[effective] : undefined
   const candidateVideo = effective ? videos[effective] : undefined
   // 缺挣扎素材时优先用静态/帧素材做降级动画；只有视频时也保留可见形象。

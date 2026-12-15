@@ -610,3 +610,59 @@
 @media (prefers-reduced-motion: reduce) {
   .docked-pet.is-breathing .docked-pet-dot { animation: none; }
 }
+
+/* 随机动作常驻勾选面板：观感沿用右键菜单（白底圆角卡片 + 行高亮 + 左 ✓），但不随点击关闭。
+   命中盒由组件注册，主进程据此放开鼠标穿透。 */
+.random-actions-panel {
+  position: fixed;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 60;
+  min-width: 190px;
+  max-height: 76vh;
+  overflow: auto;
+  padding: 6px 0;
+  background: #fbfbfd;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(10, 14, 40, 0.28);
+  font-size: 13px;
+  color: #1c1c1e;
+}
+.random-actions-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 20px 7px 14px;
+  cursor: pointer;
+  user-select: none;
+}
+.random-actions-item:hover { background: #ececf0; }
+.random-actions-input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  position: relative;
+  flex: none;
+}
+.random-actions-input:checked::after {
+  content: '✓';
+  position: absolute;
+  inset: 0;
+  font-size: 13px;
+  line-height: 14px;
+  text-align: center;
+  color: #1c1c1e;
+}
+.random-actions-sep { height: 1px; background: #e3e3e8; margin: 5px 0; }
+.random-actions-close {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+.random-actions-error { padding: 4px 14px; color: #b03030; font-size: 12px; }

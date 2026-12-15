@@ -67,6 +67,12 @@
   transform: translateX(-2px) scale(1);
   transform-origin: 50% 100%;
 }
+/* 敲电脑是坐姿：按头部宽度（而非全身高）对齐站姿，否则会把坐着的人放大到站着那么高；
+   水平对齐头部重心、垂直把腿底落到静图脚底同一条地平线。 */
+.pose-layer[data-pose-action='write'] .pet-video {
+  transform: translate(-12.7px, 5.3px) scale(0.857);
+  transform-origin: 50% 100%;
+}
 .pose-layer[data-pose-action='drop'] .pet-video {
   transform: translate(-8px, -6.5px) scale(1.22);
 }

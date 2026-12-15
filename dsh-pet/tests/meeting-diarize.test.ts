@@ -355,7 +355,7 @@ describe('会后精修：同一会议内自动分人（分离替身）', () => {
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM meeting_presentations').get() as { n: number }).n, 0)
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM minutes_artifacts').get() as { n: number }).n, 0)
     db.close()
-    assert.deepEqual(tables, ['assistant_speech', 'chunks', 'meeting_presentations', 'meetings', 'minutes', 'minutes_artifacts', 'transcript_meta', 'transcript_segments'])
+    assert.deepEqual(tables, ['assistant_speech', 'chunks', 'meeting_presentations', 'meetings', 'minutes', 'minutes_artifacts', 'minutes_sessions', 'transcript_meta', 'transcript_segments'])
   })
 })
 
