@@ -14,6 +14,11 @@ export function registerCustomSkins(skins: readonly (CustomSkinEntry | string)[]
   }
 }
 
+/** 已登记的自定义皮肤 id（设置页"动作编排"的形象候选）。 */
+export function customSkinIds(): string[] {
+  return [...CUSTOM_SKINS.keys()]
+}
+
 export function isCustomSkinId(id: string): boolean {
   return CUSTOM_SKINS.has(id)
 }

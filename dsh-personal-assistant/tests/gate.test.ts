@@ -1,3 +1,6 @@
+import { execTestTool } from './support/tool-root.ts'
+import { installTestToolRoot } from './support/tool-root.ts'
+import { installPromptProjectionStub } from './support/prompt-host.ts'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { createRequire } from 'node:module'
@@ -17,8 +20,10 @@ const { createScope } = await import(pathToFileURL(hostRequire.resolve('@deepsee
 
 async function host(t: TestContext) {
   const ctx = new Context()
+  installPromptProjectionStub(ctx)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolRuntime)
+  installTestToolRoot(ctx)
   const key = { id: 'child' } as Agent
   let scope!: { ctx: Context; dispose(): Promise<void> }
   await ctx.plugin(Object.assign((inner: Context) => { scope = createScope(inner, key) }, { inject: ['tools', 'systemPrompt'] }))
@@ -34,8 +39,8 @@ async function host(t: TestContext) {
     }
     ;(local ? scope.ctx : ctx).tools.register(tool)
   }
-  const run = (name: string, args: unknown = {}, agent: Agent | undefined = key) => ctx.tools.execute({
-    callId: 'test-call' as never, name, arguments: args, agent, signal: new AbortController().signal,
+  const run = (name: string, args: unknown = {}, agent: Agent | undefined = key) => execTestTool(ctx.tools, {
+    callId: 'test-call', name, arguments: args, agent, signal: new AbortController().signal,
   })
   return { ctx, scope, key, calls, register, run }
 }

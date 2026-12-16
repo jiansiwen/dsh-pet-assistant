@@ -818,11 +818,9 @@ export class TeamService {
       label: runId,
       signal,
       delivery: 'caller',
-      request: {
-        prompt: this.buildPrompt(member, task, plan),
-        parent: parentAgent,
-        outputSchema: REPORT_SCHEMA,
-      },
+      prompt: this.buildPrompt(member, task, plan),
+      parent: parentAgent,
+      outputSchema: REPORT_SCHEMA,
     })
     // messageId 只在本地子代理（进程内 provider）上出现；外部 provider 没有本地 Agent，
     // 无法在它的 ctx 上装门禁，按不可用处理。

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { knownCharacters } from './character-manifest.js'
+import { ACTION_LABELS } from '../main/pet-config.js'
 
 type Result = { ok: true; value?: any } | { ok: false; error: string }
 
@@ -43,7 +44,10 @@ function useStudio() {
   }
   useEffect(() => {
     void refresh()
-    return api().onChanged(() => void refresh())
+    const off = api().onChanged(() => void refresh())
+    // 生成可能在别的进程/重启前发起，主进程事件送不到这里；低频自刷新兜底，状态不再永远停住。
+    const timer = window.setInterval(() => void refresh(), 10_000)
+    return () => { off(); window.clearInterval(timer) }
   }, [])
   return { state, error, refresh, setError }
 }
@@ -368,7 +372,7 @@ function App() {
           <div className="row">
             {[...new Set(['idle', 'walk', 'think', 'wave', 'jump', 'sleep', ...job.actions])].map(a => (
               <label key={a} className="check">
-                <input type="checkbox" checked={job.actions.includes(a)} onChange={e => setJob({ ...job, actions: e.target.checked ? [...job.actions, a] : job.actions.filter(x => x !== a) })} />{a}
+                <input type="checkbox" checked={job.actions.includes(a)} onChange={e => setJob({ ...job, actions: e.target.checked ? [...job.actions, a] : job.actions.filter(x => x !== a) })} />{ACTION_LABELS[a] ?? a}
               </label>
             ))}
           </div>
@@ -456,8 +460,11 @@ function App() {
           <h2>预览区（未应用）</h2>
           {state.jobs.filter(j => j.kind === 'action' && j.skinId === actSkin && !j.appliedAt).map(j => (
             <div className="card" key={j.id}>
-              <div className="row"><strong>{j.clips?.[0]?.action}</strong><span className="muted">{j.status}</span>
+              <div className="row"><strong>{ACTION_LABELS[j.clips?.[0]?.action ?? ''] ?? j.clips?.[0]?.action}</strong><span className="muted">{j.status}</span>
                 {j.status === 'ready' && <button onClick={() => void run('应用动作', () => api().applyAction(j.id))}>应用到宠物</button>}
+                {(j.status === 'queued' || j.status === 'clips' || j.status === 'post' || j.status === 'failed') && (
+                  <button onClick={() => void run('查询进度', () => api().resumeAction(j.id))}>查询进度/继续</button>
+                )}
                 {(j.status === 'queued' || j.status === 'clips' || j.status === 'post') && <button onClick={() => void run('取消', () => api().cancelJob(j.id))}>取消</button>}
               </div>
               {j.error && <div className="error">{j.error}</div>}
@@ -474,7 +481,7 @@ function App() {
           <h2>已有动作</h2>
           {(state.skins.find(s => s.id === actSkin)?.actions ?? []).map((a: string) => (
             <div className="card" key={a}>
-              <div className="row"><strong>{a}</strong>
+              <div className="row"><strong>{ACTION_LABELS[a] ?? a}</strong>
                 <span className="muted">{state.actionAssets?.[actSkin]?.[a] === 'webm' ? '透明视频' : state.actionAssets?.[actSkin]?.[a] === 'frames' ? '帧序列' : '缺素材'}</span>
                 <button onClick={() => void run('删除动作', () => api().deleteAction(actSkin, a))}>删除</button>
               </div>

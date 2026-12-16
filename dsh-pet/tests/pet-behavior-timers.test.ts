@@ -288,3 +288,37 @@ test('工作与睡眠保护不会被随机动作覆盖，醒来后恢复', t => 
   pet.seconds(5)
   assert.equal(pet.behavior.action, 'write')
 })
+
+test('工作档指定循环动作：立即生效且播完一轮重播，不再默认 write', t => {
+  const lines = () => manifestFor({ assistantId: 'member-tangseng' }).lines
+  const pet = mount(t, { lines: lines(), working: true, loopOverride: { working: 'read' } })
+  pet.seconds(2, lines)
+  assert.equal(pet.behavior.action, 'read')
+  const version = pet.behavior.animationVersion
+  pet.behavior.completeAnimation('read', version)
+  pet.render()
+  assert.equal(pet.behavior.action, 'read', '指定循环播完一轮立即重播')
+  assert.ok(pet.behavior.animationVersion > version, '重播靠版本号重启素材')
+})
+
+test('未指定时工作档仍默认循环 write', t => {
+  const lines = () => manifestFor({ assistantId: 'member-tangseng' }).lines
+  const pet = mount(t, { lines: lines(), working: true })
+  pet.seconds(6, lines)
+  assert.equal(pet.behavior.action, 'write')
+})
+
+test('休息档指定循环动作：入睡循环段播指定动作，唤醒后退出循环', t => {
+  const lines = () => manifestFor({ assistantId: 'member-tangseng' }).lines
+  const pet = mount(t, { lines: lines(), idleSleepMinutes: 1, loopOverride: { resting: 'write' } })
+  pet.seconds(61, lines)
+  pet.behavior.completeAnimation('sleep-in', pet.behavior.animationVersion)
+  pet.render()
+  pet.render()
+  assert.equal(pet.behavior.action, 'write', '睡眠循环段播指定的休息动作')
+  assert.equal(pet.behavior.protected, true, '休息期间仍受保护，随机调度不插队')
+  pet.behavior.wake()
+  pet.render()
+  pet.render()
+  assert.notEqual(pet.behavior.action, 'write', '唤醒后退出指定循环')
+})

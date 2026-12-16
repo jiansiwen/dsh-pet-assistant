@@ -11,6 +11,7 @@ import { PET_WIDTH } from './pet-metrics.js'
 import { proactiveButtons } from './proactive-ui.js'
 import { useGroupScene } from './useGroupScene.js'
 import { usePetBehavior, type PetAction, type PetBehavior } from './usePetBehavior.js'
+import { availableLoopActions, resolveLoopOverride, type LoopActionsConfig } from './loop-actions.js'
 import { usePetFrames, usePetSkinImages, usePetVideos } from './usePetImage.js'
 import {
   actionForStatus, characterHitbox, clampToViewport, isWorking, needsAttention, presentationSeatInViewport, proactiveHitboxExtra,
@@ -44,6 +45,8 @@ interface CharacterSlotProps {
   quiet: boolean
   idleSleepMinutes: number
   sleepMinutes: number
+  /** 按形象的状态档循环动作配置（工作/休息）。 */
+  loopActions?: LoopActionsConfig
   /** 角色大小档位（0.8 / 1 / 1.2），按底部中心缩放。 */
   petScale?: number
   /** 角色透明度档位（0.6 / 0.8 / 1）：只作用于角色图，不作用于气泡与工具栏。 */
@@ -61,13 +64,15 @@ interface CharacterSlotProps {
 }
 
 function CharacterSlot({ manifest, home, scene, assistantActive, status, selected, hideBubble, exitStage, portalPhase,
-  showPortal, quiet, idleSleepMinutes, sleepMinutes, petScale = 1, petOpacity = 1, proactive, onProactiveRespond, onBehavior,
+  showPortal, quiet, idleSleepMinutes, sleepMinutes, loopActions, petScale = 1, petOpacity = 1, proactive, onProactiveRespond, onBehavior,
   onSelect, onPersist, onContextMenu, onDragStart, entering = false, leaving = false }: CharacterSlotProps) {
-  const behavior = usePetBehavior({ assistantActive, lines: manifest.lines, home, working: isWorking(status),
-    sceneBound: scene.bound, quiet, idleSleepMinutes, sleepMinutes, randomActions: manifest.randomActions, onPersist })
   const images = usePetSkinImages(manifest.skin)
   const frames = usePetFrames(manifest.skin)
   const videos = usePetVideos(manifest.skin)
+  // 清单只列该形象当前有素材的动作；存过但素材没了的指定回退默认（设置页另有缺失标注）。
+  const loopOverride = resolveLoopOverride(loopActions?.[manifest.skin], availableLoopActions(manifest.skin, images, frames, videos))
+  const behavior = usePetBehavior({ assistantActive, lines: manifest.lines, home, working: isWorking(status),
+    sceneBound: scene.bound, quiet, idleSleepMinutes, sleepMinutes, randomActions: manifest.randomActions, loopOverride, onPersist })
   useLayoutEffect(() => {
     onBehavior(behavior)
   }, [behavior, onBehavior])
@@ -211,6 +216,8 @@ export interface TeamStageProps {
   characterSkins?: SkinOverrides
   idleSleepMinutes?: number
   sleepMinutes?: number
+  /** 按形象的状态档循环动作配置（工作/休息），透传给每个角色容器。 */
+  loopActions?: LoopActionsConfig
   /** 角色大小档位（0.8 / 1 / 1.2），透传给每个角色容器。 */
   petScale?: number
   /** 角色透明度档位（0.6 / 0.8 / 1），只作用于角色图。 */
@@ -237,7 +244,7 @@ export interface TeamStageProps {
 }
 
 export default function TeamStage({ members, assistantActive, statusByAssistant, positions, selectedId, chatOpen = false, onSelect,
-  exitStage, portalPhase, showPortal = false, focusMode = false, characterSkins, idleSleepMinutes = 2, sleepMinutes = 20,
+  exitStage, portalPhase, showPortal = false, focusMode = false, characterSkins, idleSleepMinutes = 2, sleepMinutes = 20, loopActions,
   petScale = 1, petOpacity = 1, dockedId = null,
   onPersist, onContextMenu, onDragStart, proactive, onProactiveRespond, handleRef, enteringIds = null, leavingIds = null,
   presentingId = null, presentationViewport = null }: TeamStageProps) {
@@ -348,7 +355,7 @@ export default function TeamStage({ members, assistantActive, statusByAssistant,
           status={statusByAssistant?.[manifest.assistantId]} selected={manifest.assistantId === selected}
           hideBubble={chatOpen && manifest.assistantId === selected}
           exitStage={exitStage} portalPhase={portalPhase} showPortal={showPortal} quiet={focusMode}
-          idleSleepMinutes={idleSleepMinutes} sleepMinutes={sleepMinutes}
+          idleSleepMinutes={idleSleepMinutes} sleepMinutes={sleepMinutes} loopActions={loopActions}
           petScale={petScale} petOpacity={petOpacity}
           proactive={manifest.assistantId === selected ? proactive : null} onProactiveRespond={onProactiveRespond}
           entering={enteringIds?.has(manifest.assistantId) ?? false} leaving={leavingIds?.has(manifest.assistantId) ?? false}

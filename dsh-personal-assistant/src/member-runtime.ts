@@ -320,6 +320,12 @@ export class MemberRuntime {
   private readonly live = new Map<string, Lease>()
   private readonly managedAgents = new WeakSet<Agent>()
   private readonly adopted = new Map<Agent, { dispose: () => Promise<void>; controller: AbortController }>()
+  /** 被接管的活会话（用户点开的成员会话）：总助理派活时直接在这条活会话里跑本轮，不 resume、不新开。 */
+  private readonly adoptedRunners = new Map<string, {
+    memberId: string
+    agent: Agent
+    run: (blocks: ContentBlock[], taskId: string | undefined, signal: AbortSignal) => Promise<{ child: Agent; activation: MemberActivation }>
+  }>()
   private stopped = false
 
   constructor(options: MemberRuntimeOptions) { this.options = options }
@@ -384,8 +390,14 @@ export class MemberRuntime {
       if (typeof live === 'string' && live !== '') return live
     } catch { /* 活会话注册表不可用，继续查持久层 */ }
     try {
+      // 0.3 起持久层读取是 stat(id) → { header }；0.2 是 inspect(id) → { meta }，两版都认。
       const persistence = get.call(this.options.ctx, 'sessionPersistence') as
-        { inspect?(id: string): Promise<{ meta?: { cwd?: unknown } }> } | undefined
+        | { stat?(id: string): Promise<{ header?: { cwd?: unknown } } | undefined>; inspect?(id: string): Promise<{ meta?: { cwd?: unknown } }> }
+        | undefined
+      if (typeof persistence?.stat === 'function') {
+        const cwd = (await persistence.stat(sessionId))?.header?.cwd
+        return typeof cwd === 'string' && cwd !== '' ? cwd : null
+      }
       if (typeof persistence?.inspect !== 'function') return null
       const cwd = (await persistence.inspect(sessionId)).meta?.cwd
       return typeof cwd === 'string' && cwd !== '' ? cwd : null
@@ -444,6 +456,8 @@ export class MemberRuntime {
     const entry = this.adopted.get(agent)
     if (!entry) return
     this.adopted.delete(agent)
+    const runner = this.adoptedRunners.get(String(agent.id))
+    if (runner?.agent === agent) this.adoptedRunners.delete(String(agent.id))
     await entry.dispose()
   }
 
@@ -511,6 +525,8 @@ export class MemberRuntime {
     let pending: Attempt | undefined
     let preparing = false
     let admitted = false
+    // 接管会话上运行的派活回合上下文（仅 adopt 模式使用）；structured_output 仅在该回合可见可用。
+    let adoptDispatch: { taskId: string } | null = null
     let turn: number | undefined
     let ended: string | undefined
     let error: Error | undefined
@@ -569,6 +585,10 @@ export class MemberRuntime {
         // 接管模式：只卸载本轮装上的监听，不 dispose 宿主活会话；下一轮回复重新接管。
         for (const off of teardown.splice(0).reverse()) { try { off() } catch { /* 单个监听卸载失败不阻断其余卸载 */ } }
         if (owner) this.managedAgents.delete(owner)
+        if (adopt && owner) {
+          const existing = this.adoptedRunners.get(String(owner.id))
+          if (existing?.agent === owner) this.adoptedRunners.delete(String(owner.id))
+        }
         await handle?.dispose()
         settleUnknown()
         runSignal.removeEventListener('abort', abort)
@@ -640,7 +660,20 @@ export class MemberRuntime {
       const skillSaveAllowed = effectiveOrigin === 'desktop' && !channelKey && !analysisOnly && typeof this.options.skills?.save === 'function'
       if (skillSaveAllowed) allowed.add(SKILL_SAVE_TOOL)
       if (taskId) allowed.add('structured_output')
-      const permitsTool = (name: string): boolean => allowed.has(name) || sideEffect.has(name)
+      const permitsTool = (name: string): boolean => allowed.has(name) || sideEffect.has(name) || (name === 'structured_output' && adopt !== undefined && adoptDispatch !== null)
+      // 0.3 起模型工具列表由作用域选根决定，restrict 只遮继承工具、不遮会话自身层注册。
+      // 给成员选一个只列/只解析本成员许可工具的执行根，让继承与局部注册一视同仁。
+      const inheritedView: { get?: (name: string, scope?: unknown) => unknown; getAll?: (scope?: unknown) => ReadonlyArray<{ name: string }> } = {}
+      ctx.tools.setHosts({
+        register: () => () => undefined,
+        include: (view: { get(name: string, scope?: unknown): unknown; getAll(scope?: unknown): ReadonlyArray<{ name: string }> }) => {
+          inheritedView.get = view.get.bind(view)
+          inheritedView.getAll = view.getAll.bind(view)
+          return () => { inheritedView.get = undefined; inheritedView.getAll = undefined }
+        },
+        get: (name: string, scope?: unknown) => (permitsTool(name) ? inheritedView.get?.(name, scope) : undefined),
+        getAll: (scope?: unknown) => (inheritedView.getAll?.(scope) ?? []).filter(tool => permitsTool(tool.name)),
+      } as never)
       // 在宿主完成提示词装配后收敛模型实际看见的工具，覆盖 restrict 无法过滤的会话局部注册。
       // 这里不改变执行能力：工具调用仍由下面的 guard 在实际执行点拒绝。
       ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
@@ -652,7 +685,6 @@ export class MemberRuntime {
         }
         // 宿主版本可能少给某个装配字段；缺了就保留原值，不让成员整轮请求因为一次装配失败。
         return { ...assembled,
-          ...(Array.isArray(assembled.tools) ? { tools: assembled.tools.filter(tool => permitsTool(tool.name)) } : {}),
           ...(Array.isArray(assembled.sections) ? { sections: assembled.sections.filter(permitsToolHint) } : {}),
           ...(Array.isArray(assembled.contexts) ? { contexts: assembled.contexts.filter(permitsToolHint) } : {}),
         }
@@ -994,7 +1026,7 @@ export class MemberRuntime {
           },
         }))
       }
-      if (taskId) ctx.tools.register(defineTool({ name: 'structured_output',
+      if (taskId || adopt !== undefined) ctx.tools.register(defineTool({ name: 'structured_output',
          description: '提交本次任务的结果；未完成要在 blockers 写明真实原因，没有阻碍或待批时相应列表传 []。独立验收以真实回执和任务类型为准。shape 是同类工作的简短名称，拿不准留空。',
         parameters: { summary: { type: 'string', required: true },
           artifacts: { type: 'array', items: { type: 'string' }, required: true },
@@ -1010,6 +1042,7 @@ export class MemberRuntime {
            */
           shape: { type: 'string', description: '这次属于哪一类工作，2–30 字；拿不准就不填' } }, output: toolOutput,
         execute: async (args, exec) => {
+          if (adopt !== undefined && adoptDispatch === null) throw new Error('当前不是可提交报告的任务回合')
           if (!owns(exec.agent) || !admitted || ended !== undefined || runSignal.aborted || exec.signal.aborted) throw new Error('报告来源无效或请求已停止')
           structured = { summary: args.summary, artifacts: [...args.artifacts], blockers: [...args.blockers], needsApproval: [...args.needsApproval] }
           /*
@@ -1033,6 +1066,9 @@ export class MemberRuntime {
         error = undefined
         output = []
         replyEvents.length = 0
+        structured = undefined
+        reviewRequired = false
+        reportExport = undefined
         attempts.clear()
         if (!pending || pending.settled) pending = undefined
         preparing = false
@@ -1177,6 +1213,45 @@ export class MemberRuntime {
         nativePreset = true
         setup(trackContext(adopt.agent.ctx, teardown), adopt.agent)
         this.managedAgents.add(adopt.agent)
+        const adoptedAgent = adopt.agent
+        this.adoptedRunners.set(String(adoptedAgent.id), {
+          memberId,
+          agent: adoptedAgent,
+          run: async (blocks: ContentBlock[], turnTaskId: string | undefined, turnSignal: AbortSignal) => {
+            if (pending || preparing || adoptedAgent.status === 'running') throw new Error('该成员正在处理其他请求，请稍后重试')
+            adoptDispatch = { taskId: turnTaskId ?? 'task' }
+            const turnMessage = createUserMessage({ content: blocks, source: { kind: 'user' } })
+            const onAbort = (): void => { adoptedAgent.cancel({ kind: 'parent' }) }
+            turnSignal.addEventListener('abort', onAbort, { once: true })
+            const finishTurn = (outcome: SubagentResult): SubagentResult => {
+              adoptDispatch = null
+              turnSignal.removeEventListener('abort', onAbort)
+              return outcome
+            }
+            try {
+              adoptedAgent.followup(turnMessage)
+            } catch (cause) {
+              adoptDispatch = null
+              turnSignal.removeEventListener('abort', onAbort)
+              throw cause
+            }
+            const result = adoptedAgent.whenIdle().then((): SubagentResult => {
+              settleUnknown()
+              const streamed = replyEvents.map(event => (event.data.chunk as { text: string }).text).join('')
+              const blocksOut = output.length ? output : streamed ? [{ type: 'text' as const, text: streamed }] : []
+              if (turnSignal.aborted) return finishTurn({ output: blocksOut, stopReason: 'aborted', diagnostic: '成员请求已取消' })
+              if (error || ended !== 'completed' || turn === undefined) {
+                return finishTurn({ output: blocksOut, stopReason: 'error', diagnostic: error?.message ?? '成员请求缺少本次输入的正常结束证据' })
+              }
+              return finishTurn({ output: blocksOut, structured, stopReason: 'completed' })
+            })
+            void result.catch(() => undefined)
+            return { child: adoptedAgent, activation: { childId: adoptedAgent.id, name: String(adoptedAgent.id), messageId: turnMessage.id,
+              result, dispose: async () => { adoptDispatch = null }, replyEvents, initialCursor: 0,
+              get reviewRequired() { return reviewRequired },
+              get reportExport() { return reportExport } } }
+          },
+        })
       } else {
       const agentOptions = model(profile)
       const agents = hostAgentRegistry(this.options.ctx)
@@ -1197,6 +1272,22 @@ export class MemberRuntime {
       previousSession = useSession ?? (sessionScope ? this.options.directory.getChannelSession(memberId, sessionScope) : profile.sessionId)
       if (useSession) memberCwd = (await this.persistedSessionCwd(useSession)) ?? undefined
       sessionId = SessionId(previousSession ?? `${sessionScope ? 'member-scoped' : 'member'}-${randomUUID()}`)
+      // 用户点开了这条成员会话（已被接管为活会话）：总助理派活直接在这条活会话里跑本轮，
+      // 不 resume（会撞写句柄占用）、不新开替代会话，历史连续。
+      if (!adopt && previousSession !== null && effectiveOrigin === 'desktop' && !channelKey && docScope === undefined && !newTitle && !useSession) {
+        const live = this.adoptedRunners.get(String(sessionId))
+        if (live !== undefined && live.memberId === memberId) {
+          const turned = await live.run(prompt, taskId, runSignal)
+          const disposeTurn = turned.activation.dispose
+          return { child: turned.child, activation: { ...turned.activation,
+            dispose: async () => {
+              adoptDispatch = null
+              await disposeTurn()
+              if (this.live.get(memberId) === lease) this.live.delete(memberId)
+              this.changed()
+            } } }
+        }
+      }
       const presets = this.options.ctx.get?.('agentPresets') as { defaultId?: string; mount?: (ctx: Context, id?: string) => Promise<unknown> } | undefined
       const presetId = presets?.defaultId
       const compose = async (ctx: Context, attached?: Agent): Promise<void> => {
@@ -1233,6 +1324,8 @@ export class MemberRuntime {
             // 旧会话文件原样保留（历史不删），新 id 会写回成员目录。
             if (!useSession && ownedByWriter(cause)) {
               if (isolatedScope) this.options.directory.clearChannelSession(memberId, isolatedScope)
+              // 工作区作用域同样绑定在渠道会话表：旧绑定不先清掉，新会话回写时会撞「渠道会话已变化」。
+              else if (sessionScope) this.options.directory.clearChannelSession(memberId, sessionScope)
               sessionId = SessionId(`member-${randomUUID()}`)
               this.options.log?.(`[member] ${profile.displayName} 原会话被占用，已新建 ${String(sessionId)} 继续本次任务`)
               handle = await createFresh()
@@ -1261,7 +1354,7 @@ export class MemberRuntime {
       else this.options.directory.setSession(memberId, String(owner.id))
       }
       this.changed()
-      if (newTitle) return { child: owner, activation: { childId: owner.id, messageId: message.id,
+      if (newTitle) return { child: owner, activation: { childId: owner.id, name: String(owner.id), messageId: message.id,
         result: Promise.resolve({ stopReason: 'completed', output: [] }), dispose: release, replyEvents, initialCursor: 0 } }
       admitted = true
       const promptText = (adopt ? message.content : prompt).filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
@@ -1283,7 +1376,7 @@ export class MemberRuntime {
         return { output: blocks, structured, stopReason: 'completed' }
       })
       void result.catch(() => undefined)
-      return { child: owner, activation: { childId: owner.id, messageId: message.id, result, dispose: release, replyEvents, initialCursor: 0,
+      return { child: owner, activation: { childId: owner.id, name: String(owner.id), messageId: message.id, result, dispose: release, replyEvents, initialCursor: 0,
         get reviewRequired() { return reviewRequired },
         get reportExport() { return reportExport } } }
     } catch (cause) {

@@ -1,3 +1,4 @@
+import { installPromptProjectionStub } from './support/prompt-host.ts'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
@@ -313,6 +314,7 @@ test('真实 SDK 的系统提示词注册、变量插值、作用域和释放，
   const { default: SystemPrompt, renderPrompt } = await import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-system-prompt')).href)
   const { createScope, scopeTarget } = await import(pathToFileURL(sdkRequire.resolve('@deepseek-ai/dsh-scope')).href)
   const root = new Context()
+  installPromptProjectionStub(root)
   const promptPlugin = root.plugin(SystemPrompt, { personaPrefix: '共享基础提示词' })
   await promptPlugin
   t.after(() => promptPlugin.dispose())

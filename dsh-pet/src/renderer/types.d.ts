@@ -110,6 +110,8 @@ export interface PetState {
   meetingSpeakerCounts?: { mic: number; loopback: number }
   idleSleepMinutes?: number
   sleepMinutes?: number
+  /** 按形象的状态档循环动作（键是 skinId）：working/resting 为动作名或 null。 */
+  loopActions?: Record<string, { working?: string | null; resting?: string | null }>
   chatDock?: 'top' | 'auto'
   chatSize?: { width: number; height: number }
   /** 旧单宠物时代的位置，升级后由渲染层映射到对应角色。 */
@@ -168,6 +170,8 @@ export interface PetSettingsPatch {
   meetingSpeakerCounts?: { mic: number; loopback: number }
   idleSleepMinutes?: number
   sleepMinutes?: number
+  /** 按形象的状态档循环动作（键是 skinId）：working/resting 为动作名或 null。 */
+  loopActions?: Record<string, { working?: string | null; resting?: string | null }>
   bounds?: PetPosition
   positions?: Record<string, PetPosition>
   chatDock?: 'top' | 'auto'

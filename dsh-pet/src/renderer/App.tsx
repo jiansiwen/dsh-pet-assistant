@@ -38,7 +38,9 @@ import {
   type StageMember,
   type StageTaskStatus,
 } from './stage-layout.js'
-import { manifestFor, manifestForLegacySkin, registerCustomSkins } from './character-manifest.js'
+import { KNOWN_SKINS, manifestFor, manifestForLegacySkin, registerCustomSkins } from './character-manifest.js'
+import { customSkinIds } from './custom-skin-registry.js'
+import LoopActionSettings from './LoopActionSettings.js'
 import { clearPetAssetCache } from './usePetImage.js'
 import { PROACTIVE_ACCEPT_MESSAGE } from './proactive-ui.js'
 import { arrayBufferToBase64, pcm16Base64, recordDictation, stopDictation, type DictationHandover } from './dictation.js'
@@ -1193,6 +1195,7 @@ export default function App() {
       }
       setCharacters(state.characters ?? {})
       setSleepSettings({ idleSleepMinutes: state.idleSleepMinutes ?? 2, sleepMinutes: state.sleepMinutes ?? 20 })
+      setLoopActions(state.loopActions ?? {})
       if (state.positions && Object.keys(state.positions).length > 0) {
         setPositions(state.positions)
         positionsRef.current = state.positions
@@ -1513,6 +1516,7 @@ export default function App() {
    */
   const voiceRoundRef = useRef(false)
   const [sleepSettings, setSleepSettings] = useState({ idleSleepMinutes: 2, sleepMinutes: 20 })
+  const [loopActions, setLoopActions] = useState<Record<string, { working?: string | null; resting?: string | null }>>({})
   const [savingSleep, setSavingSleep] = useState(false)
   /** 隐藏或卸载后忽略迟到的听写结果，不自动提交或重开会话。 */
   const dictationCancelled = useRef(false)
@@ -1591,6 +1595,22 @@ export default function App() {
     } catch { showToast('睡眠设置未保存') }
     finally { setSavingSleep(false) }
   }, [showToast])
+
+  const saveLoopActions = useCallback(async (skin: string, patch: { working?: string | null; resting?: string | null }): Promise<boolean> => {
+    try {
+      const result = await window.petApi.saveSettings({ loopActions: { [skin]: patch } })
+      if (result.ok) {
+        setLoopActions(previous => ({ ...previous, [skin]: { ...previous[skin], ...patch } }))
+        return true
+      }
+      showToast('动作编排未保存')
+      return false
+    } catch {
+      showToast('动作编排未保存')
+      return false
+    }
+  }, [showToast])
+  const loopSkinOptions = useMemo(() => [...new Set([...KNOWN_SKINS, ...customSkinIds(), ...cast.map(member => member.skinId).filter((id): id is string => Boolean(id))])], [cast])
 
   const send = useCallback(
     async (raw: string, voiceTurn?: VoiceTurn) => {
@@ -3131,8 +3151,9 @@ export default function App() {
                 <p className="management-hint" id="chat-dock-hint">开启后自动选择上、下、左、右的位置，让会话框留在屏幕内；关闭后固定在宠物头顶。</p>
               </section>}
 
-              {settingsPage === 'voice' && <section className="management-section" aria-label="睡眠与唤醒">
-                <h3>睡眠与唤醒</h3>
+              {settingsPage === 'appearance' && <section className="management-section" aria-label="动作编排与睡眠">
+                <h3>动作编排与睡眠</h3>
+                <LoopActionSettings config={loopActions} skins={loopSkinOptions} onSave={saveLoopActions} />
                 {(['idleSleepMinutes', 'sleepMinutes'] as const).map(key => (
                   <label className="management-sleep" key={`${key}-${sleepSettings[key]}`}>
                     <span>{key === 'idleSleepMinutes' ? '无互动多久后入睡' : '每次睡眠时长'}</span>
@@ -3144,6 +3165,9 @@ export default function App() {
                       }} />分钟
                   </label>
                 ))}
+              </section>}
+              {settingsPage === 'voice' && <section className="management-section" aria-label="睡眠与唤醒">
+                <h3>睡眠与唤醒</h3>
                 <label className="management-voice">
                   <input type="checkbox" checked={voiceConversation} disabled={listening}
                     onChange={async event => {
@@ -3458,6 +3482,7 @@ export default function App() {
         members={cast}
         idleSleepMinutes={sleepSettings.idleSleepMinutes}
         sleepMinutes={sleepSettings.sleepMinutes}
+        loopActions={loopActions}
         petScale={petScale}
         petOpacity={petOpacity}
         dockedId={docked?.id ?? null}

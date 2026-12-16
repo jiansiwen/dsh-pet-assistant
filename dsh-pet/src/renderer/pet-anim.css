@@ -68,9 +68,35 @@
   transform-origin: 50% 100%;
 }
 /* 敲电脑是坐姿：按头部宽度（而非全身高）对齐站姿，否则会把坐着的人放大到站着那么高；
-   水平对齐头部重心、垂直把腿底落到静图脚底同一条地平线。 */
-.pose-layer[data-pose-action='write'] .pet-video {
+   水平对齐头部重心、垂直把腿底落到静图脚底同一条地平线。只针对哪吒素材实测。 */
+.pet-flip[data-skin='nezha'] .pose-layer[data-pose-action='write'] .pet-video {
   transform: translate(-12.7px, 5.3px) scale(0.857);
+  transform-origin: 50% 100%;
+}
+/* 哪吒蹦跳 / 走路收步：素材里角色比静图略小、重心偏右，按头部宽度与重心实测补偿。 */
+.pet-flip[data-skin='nezha'] .pose-layer[data-pose-action='jump'] .pet-video {
+  transform: translate(-9.4px, 1.3px) scale(1.182);
+  transform-origin: 50% 100%;
+}
+.pet-flip[data-skin='nezha'] .pose-layer[data-pose-action='walk-stop'] .pet-video {
+  transform: translate(-3.2px, 1.8px) scale(1.061);
+  transform-origin: 50% 100%;
+}
+/* 哪吒走路 / 挥手 / 看书：按头部宽度与重心实测补偿，保证与站姿等大、脚底同地平线。 */
+.pet-flip[data-skin='nezha'] .pose-layer[data-pose-action='walk'] .pet-video {
+  transform: translate(-1.1px, 1.8px) scale(1.105);
+  transform-origin: 50% 100%;
+}
+.pet-flip[data-skin='nezha'] .pose-layer[data-pose-action='wave'] .pet-video {
+  transform: translate(-6.7px, -1.5px) scale(0.927);
+  transform-origin: 50% 100%;
+}
+.pet-flip[data-skin='nezha'] .pose-layer[data-pose-action='read'] .pet-video {
+  transform: translate(-13.1px, -2.1px) scale(0.993);
+  transform-origin: 50% 100%;
+}
+.pet-flip[data-skin='nezha'] .pose-layer[data-pose-action='play'] .pet-video {
+  transform: translate(-16px, 1.6px) scale(1.205);
   transform-origin: 50% 100%;
 }
 .pose-layer[data-pose-action='drop'] .pet-video {

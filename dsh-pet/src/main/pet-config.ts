@@ -70,10 +70,13 @@ function isChief(member: { assistantId: string; roleId: string }): boolean {
   return member.roleId === 'tangseng' || member.assistantId === 'member-tangseng'
 }
 
-/** 某个皮肤下可勾选的动作：内置候选 + 该自定义皮肤登记的动作（去重保序）。 */
+/** 收步/起身这类过渡段由行为状态机自动插播，不是可勾选的随机动作。 */
+const TRANSITION_ACTIONS = new Set(['walk-stop', 'swagger-stop', 'sleep-in', 'sleep-loop', 'sleep-out', 'laptop-in', 'think', 'drag', 'drop', 'grab'])
+
+/** 某个皮肤下可勾选的动作：内置候选 + 该自定义皮肤登记的动作（去重保序，过渡段除外）。 */
 export function candidateActions(skin: string, customSkins: readonly CustomSkinRecord[]): string[] {
   const extra = customSkins.find(item => item.id === skin)?.actions ?? []
-  return [...new Set([...RANDOM_CANDIDATES, ...extra])]
+  return [...new Set([...RANDOM_CANDIDATES, ...extra])].filter(action => !TRANSITION_ACTIONS.has(action))
 }
 
 function knownSkinIds(customSkins: readonly CustomSkinRecord[]): Set<string> {

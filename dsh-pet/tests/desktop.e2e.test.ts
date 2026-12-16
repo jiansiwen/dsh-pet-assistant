@@ -474,7 +474,7 @@ test('通道清单：舞台侧注册的每一条都该在，一条不多', () =>
     'custom-skins-list', 'asset-studio-open',
     'asset-studio-state', 'asset-studio-save-providers', 'asset-studio-test-provider',
     'asset-studio-assist',
-    'asset-studio-start-job', 'asset-studio-cancel-job', 'asset-studio-rerun-post',
+    'asset-studio-start-job', 'asset-studio-cancel-job', 'asset-studio-rerun-post', 'asset-studio-resume-action',
     'asset-studio-apply-skin', 'asset-studio-delete-skin', 'asset-studio-pick-audio',
     // 从本地视频裁动作：选文件、裁剪、登记为皮肤动作（不需要视频模型）。
     'asset-studio-pick-video', 'asset-studio-extract-clip',

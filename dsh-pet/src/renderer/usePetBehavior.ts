@@ -68,11 +68,13 @@ export interface PetBehaviorOptions {
   sleepMinutes?: number
   /** 用户勾选的随机动作；缺省用默认集合。只从勾选的动作里随机。 */
   randomActions?: readonly string[]
+  /** 按形象指定的状态档循环动作（已按素材清单解析）；null/缺省 = 跟随默认生活态。 */
+  loopOverride?: { working?: string | null; resting?: string | null }
   onPersist?: (x: number, y: number) => void
 }
 
 export function usePetBehavior({ assistantActive = false, lines, home, working = false, sceneBound = false,
-  quiet = false, idleSleepMinutes = 2, sleepMinutes = 20, randomActions, onPersist }: PetBehaviorOptions): PetBehavior {
+  quiet = false, idleSleepMinutes = 2, sleepMinutes = 20, randomActions, loopOverride, onPersist }: PetBehaviorOptions): PetBehavior {
   const [action, setAction] = useState<PetAction>('idle')
   const [facing, setFacing] = useState<1 | -1>(1)
   const [x, setX] = useState(() => home?.x ?? Math.round(window.innerWidth * 0.7))
@@ -90,8 +92,11 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
   // 编制外成员的台词对象可能每次重渲染都重建；只更新内容，不重置生活计时器。
   const linesRef = useRef(lines)
   linesRef.current = lines
-  const optionsRef = useRef({ working, sceneBound, quiet, idleSleepMinutes, sleepMinutes, randomActions })
-  optionsRef.current = { working, sceneBound, quiet, idleSleepMinutes, sleepMinutes, randomActions }
+  const optionsRef = useRef({ working, sceneBound, quiet, idleSleepMinutes, sleepMinutes, randomActions, loopOverride })
+  optionsRef.current = { working, sceneBound, quiet, idleSleepMinutes, sleepMinutes, randomActions, loopOverride }
+  /** 状态档循环覆盖：指定动作播完一轮立即重播，直到状态切换。 */
+  const loopRef = useRef<string | null>(null)
+  const [loopNonce, setLoopNonce] = useState(0)
   const xRef = useRef(x)
   xRef.current = x
   const yRef = useRef(y)
@@ -128,16 +133,6 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
   }, [])
   const wake = useCallback(() => dispatch({ type: 'wake' }), [dispatch])
   const conversation = useCallback((event: ConversationEvent) => dispatch(event), [dispatch])
-  const completeAnimation = useCallback((phase: string, version: number) => {
-    dispatch({ type: 'complete', phase, version })
-    // 自定义动作（非交互相位）播完一整轮即收回 idle，不被 hold 定时器掐断也不无限循环。
-    if (!INTERACTION_PHASES.has(phase) && actionRef.current === phase) {
-      busyUntilRef.current = 0
-      window.clearTimeout(holdTimer.current)
-      setAction('idle')
-    }
-  }, [dispatch])
-
   const say = useCallback((text: string, ms = 3200) => {
     speechReservedUntil = Date.now() + ms
     setBubble(text)
@@ -185,6 +180,44 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
     }
     return { x: tx, y: yRef.current }
   }, [])
+  const completeAnimation = useCallback((phase: string, version: number) => {
+    dispatch({ type: 'complete', phase, version })
+    // 走路类循环：收步演完接着走下一段，形成"来回走"的循环而不是站定。
+    if ((phase === 'walk-stop' && loopRef.current === 'walk') || (phase === 'swagger-stop' && loopRef.current === 'swagger')) {
+      const act = loopRef.current
+      const t = wanderTarget()
+      targetRef.current = t
+      if (act === 'swagger') swaggerSpeedRef.current = Math.min(1.1, Math.max(0.3, Math.abs(t.x - xRef.current) / 219))
+      setAction(act as PetAction)
+      return
+    }
+    // 自定义动作（非交互相位）播完一整轮即收回 idle；被指定为循环动作时立即重播。
+    if (!INTERACTION_PHASES.has(phase) && actionRef.current === phase) {
+      busyUntilRef.current = 0
+      window.clearTimeout(holdTimer.current)
+      if (loopRef.current === phase) {
+        setLoopNonce(n => n + 1)
+        setAction(phase as PetAction)
+        return
+      }
+      setAction('idle')
+    }
+  }, [dispatch, wanderTarget])
+
+  /** 进入指定循环动作：行走类给 wander 目标，其余直接播（一次性素材靠完成回调重播）。 */
+  const startLoop = useCallback((act: string) => {
+    if (frozenRef.current || interactionProtected(interactionRef.current)) return
+    busyUntilRef.current = 0
+    window.clearTimeout(holdTimer.current)
+    loopRef.current = act
+    console.log('[dsh-pet] loop override working', act)
+    if (act === 'walk' || act === 'swagger') {
+      const t = wanderTarget()
+      targetRef.current = t
+      if (act === 'swagger') swaggerSpeedRef.current = Math.min(1.1, Math.max(0.3, Math.abs(t.x - xRef.current) / 219))
+    }
+    setAction(act as PetAction)
+  }, [wanderTarget])
   const startActivity = useCallback((act: PetAction, minMs = 4500, maxMs = 9000) => {
     if (frozenRef.current || interactionProtected(interactionRef.current)) return
     const holdMs = minMs + Math.random() * (maxMs - minMs)
@@ -235,6 +268,28 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
     return () => window.clearInterval(timer)
   }, [dispatch])
 
+  // 状态档切换时落实循环覆盖：入睡循环段播指定休息动作；回到 idle 且在工作播指定工作动作。
+  const phase = interaction.phase
+  const overrideWorking = loopOverride?.working ?? null
+  const overrideResting = loopOverride?.resting ?? null
+  useEffect(() => {
+    if (frozenRef.current) return
+    if (phase === 'sleep-loop') {
+      if (overrideResting) {
+        console.log('[dsh-pet] loop override resting', overrideResting)
+        loopRef.current = overrideResting
+        busyUntilRef.current = 0
+        window.clearTimeout(holdTimer.current)
+        setAction(overrideResting as PetAction)
+      } else loopRef.current = null
+    } else if (phase === 'idle' && working) {
+      if (overrideWorking) startLoop(overrideWorking)
+      else loopRef.current = null
+    } else if (phase !== 'sleep-in' && phase !== 'sleep-out') {
+      loopRef.current = null
+    }
+  }, [phase, working, overrideWorking, overrideResting, startLoop])
+
   useEffect(() => {
     let alive = true
     let timer = 0
@@ -256,8 +311,10 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
         const currentLines = linesRef.current
         if (!interactionProtected(interactionRef.current) && !optionsRef.current.sceneBound && !inActivity && !walking && !oneShotPlaying) {
           if (optionsRef.current.working) {
-            // 工作期间只循环 write：read 是休闲动作，混进来就成了"一边干活一边摸鱼"。
-            startActivity('write', 6000, 9000)
+            // 工作期间默认只循环 write；用户按形象指定了循环动作就照指定的循环。
+            const workLoop = optionsRef.current.loopOverride?.working
+            if (workLoop) startLoop(workLoop)
+            else startActivity('write', 6000, 9000)
             if (Math.random() < 0.3) chatter(pick(currentLines.work))
           } else if (optionsRef.current.randomActions) {
             // 用户勾选了随机动作：只从勾选集合里挑；没勾选任何动作就安静站着。
@@ -317,7 +374,7 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
     }
     schedule()
     return () => { alive = false; window.clearTimeout(timer) }
-  }, [assistantActive, chatter, startActivity])
+  }, [assistantActive, chatter, startActivity, startLoop])
 
   const poke = useCallback(() => {
     if (frozenRef.current) return
@@ -334,6 +391,7 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
     dispatch({ type: 'grab' })
   }, [dispatch])
   const freeze = useCallback(() => {
+    loopRef.current = null
     frozenRef.current = true
     setFrozen(true)
     draggingRef.current = false
@@ -350,6 +408,7 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
       startActivity('happy', 1100, 1100)
       return
     }
+    loopRef.current = null
     busyUntilRef.current = 0
     window.clearTimeout(holdTimer.current)
     setAction(act)
@@ -383,6 +442,6 @@ export function usePetBehavior({ assistantActive = false, lines, home, working =
   }, [])
 
   return { action, facing, x, y, bubble, dragging, frozen, protected: frozen || interactionProtected(interaction),
-    animationVersion: interaction.version, completeAnimation, conversation, wake,
+    animationVersion: interaction.version + loopNonce, completeAnimation, conversation, wake,
     poke, say, chatter, doWrite, startDrag, dragMove, endDrag, setPos, walkTo, freeze, force }
 }

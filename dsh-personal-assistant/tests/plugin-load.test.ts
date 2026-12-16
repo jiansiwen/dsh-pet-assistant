@@ -5,6 +5,7 @@
  * 经 registry.enter/announce 发布会话，并把生命周期挂在调用方 fiber 上（ownerCtx.effect），
  * 不启动模型、不拉采样器、不碰真实 ~/.dsh。
  */
+import { installPromptProjectionStub } from './support/prompt-host.ts'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -269,6 +270,7 @@ test('真实 cordis：没有 agents 也加载并监听；agents 后装可现取�
   assert.equal(missing.status, 503)
   assert.equal(missing.body.code, 'agents-unavailable')
 
+  installPromptProjectionStub(root)
   await root.plugin(AgentRegistry)
   const loop = fakeAgentLoop()
   await root.plugin({ name: 'fake-agent-loop', inject: ['agents'], apply: (ctx: Context) => loop.install(ctx) })

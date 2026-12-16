@@ -20,6 +20,8 @@ const api = {
   testProvider: (kind: string, id: string) => invoke('asset-studio-test-provider', { kind, id }),
   startJob: (input: unknown) => invoke('asset-studio-start-job', input),
   cancelJob: (id: string) => invoke('asset-studio-cancel-job', { id }),
+  /** 主动查询/续跑生成中的单动作作业：复用任务 ID，不重复提交计费。 */
+  resumeAction: (id: string) => invoke('asset-studio-resume-action', { id }),
   rerunPost: (id: string) => invoke('asset-studio-rerun-post', { id }),
   applySkin: (skinId: string, assistantId: string) => invoke('asset-studio-apply-skin', { skinId, assistantId }),
   deleteSkin: (id: string) => invoke('asset-studio-delete-skin', { id }),

@@ -222,12 +222,14 @@ test('睡眠过渡视频失败后按合理时长完成，不能零间隔刷回�
 })
 
 test('敲电脑视频循环播放，自定义环境动作仍只播一轮', t => {
-  registry.registerCustomSkins([{ id: 'nezha', actions: ['write', 'swagger'] }])
+  registry.registerCustomSkins([{ id: 'nezha', actions: ['write', 'swagger', 'walk'] }])
   t.after(() => registry.registerCustomSkins([]))
   const view = sprite(t, { skin: 'nezha', images: { idle: 'idle.png' }, frames: {},
-    videos: { write: 'write.webm', swagger: 'swagger.webm' }, action: 'write' })
+    videos: { write: 'write.webm', swagger: 'swagger.webm', walk: 'walk.webm' }, action: 'write' })
   assert.equal((view.pose().props.pose as { kind: string }).kind, 'video')
   assert.equal((view.pose().props.pose as { loop: boolean }).loop, true, '工作期间敲键盘是持续状态，播一轮就完成会提前收电脑')
+  view.update({ action: 'walk' })
+  assert.equal((view.pose().props.pose as { loop: boolean }).loop, true, '走路走到目标前要一直循环，播一轮就站住等于走一半停')
   view.update({ action: 'swagger' })
   assert.equal((view.pose().props.pose as { loop: boolean }).loop, false, '走路这类环境动作播完一轮即收，不能无限循环')
 })

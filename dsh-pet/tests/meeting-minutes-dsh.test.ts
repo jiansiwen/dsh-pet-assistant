@@ -12,8 +12,8 @@ import { MeetingStore } from '../src/main/meeting-store.ts'
 import { CONSENT_MIC, FAKE_KEY, START, tempDir } from './meeting-fixtures.ts'
 
 const SEGMENTS = [
-  { idx: 0, speaker: 'mic-s1', label: '张三', uncertain: false, startMs: 0, endMs: 6000, text: '决定下周三上线新版本报价页面', source: 'asr', track: 'mic' },
-  { idx: 1, speaker: 'mic-s2', label: '李四', uncertain: false, startMs: 6000, endMs: 12000, text: '我来负责联调，周五前给结果', source: 'asr', track: 'mic' },
+  { idx: 0, speaker: 'mic-s1', label: '张三', uncertain: false, startMs: 0, endMs: 6000, text: '决定下周三上线新版本报价页面', source: 'asr' as const, track: 'mic' as const },
+  { idx: 1, speaker: 'mic-s2', label: '李四', uncertain: false, startMs: 6000, endMs: 12000, text: '我来负责联调，周五前给结果', source: 'asr' as const, track: 'mic' as const },
 ]
 
 const DRAFT = '# 会议纪要：测试会\n\n## 摘要\n\n决定下周三上线新版本报价页面，李四周五前完成联调。\n\n## 待办\n\n| 事项 | 责任人 | 期限 |\n| --- | --- | --- |\n| 联调 | 李四 | 周五 |\n'

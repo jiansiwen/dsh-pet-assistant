@@ -1,3 +1,6 @@
+import { execTestTool } from './support/tool-root.ts'
+import { installTestToolRoot } from './support/tool-root.ts'
+import { installPromptProjectionStub } from './support/prompt-host.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -116,7 +119,7 @@ class Driver {
     this.done.resolve()
   }
   tool(name: string, args: unknown = {}, agent = this.agent) {
-    return this.root.tools.execute({ name, arguments: args, callId: `调用-${Math.random()}` as never, agent, signal: this.controller.signal })
+    return execTestTool(this.root.tools, { name, arguments: args, callId: `调用-${Math.random()}`, agent, signal: this.controller.signal })
   }
   async prompt(agent = this.agent): Promise<string> {
     return renderPrompt(await this.root.systemPrompt.assemble(assembleContextFor(agent, this.controller.signal)))
@@ -125,8 +128,10 @@ class Driver {
 
 async function fixture(t: TestContext, file?: string) {
   const root = new Context()
+  installPromptProjectionStub(root)
   const plugins = [root.plugin(SystemPrompt, {}), root.plugin(ToolRuntime), root.plugin(AgentRegistry)]
   for (const plugin of plugins) await plugin
+  installTestToolRoot(root)
   const store = new TeamStore(file ?? ':memory:')
   let enabled = true
   let desktopBinding: string | null = '当前桌面绑定'
@@ -861,7 +866,7 @@ test('宿主在会话自身注册的未授权工具不会进入成员模型列�
   })
   const member = h.store.directory.create(draft('工具投影测试'))
   const { driver, activation } = await h.start(member.assistantId)
-  assert.ok(h.root.tools.get('local_fixture_tool', driver.agent), '只能由执行门禁和最终装配过滤会话局部工具')
+  assert.equal(h.root.tools.get('local_fixture_tool', driver.agent), undefined, '0.3 起成员作用域的执行注册表直接不暴露未授权局部工具（声明与执行都不见）')
   const prompt = await h.root.systemPrompt.assemble(assembleContextFor(driver.agent))
   assert.ok(prompt.tools.some(tool => tool.name === 'companion_member_remember'))
   assert.ok(!prompt.tools.some(tool => tool.name === 'local_fixture_tool'))
@@ -1295,4 +1300,65 @@ test('不限量成员的历史未知记录不再显示脏标记，有限额成�
   assert.equal(h.store.directory.quota(free.assistantId).unknown, false, '不限量无上限可突破，不显示脏标记')
   assert.equal(h.store.directory.quota(free.assistantId).blocked, false)
   assert.equal(h.store.directory.quota(limited.assistantId).unknown, true, '有限额仍需核查')
+})
+
+test('0.3 持久会话 cwd 走 sessionPersistence.stat：换目录派活另开工作区会话而不是被门禁拒绝', async t => {
+  const h = await fixture(t)
+  h.allowChannelFollowup()
+  const member = h.store.directory.create(draft('冷会话成员'))
+  const oldParent = { session: { header: { cwd: 'D:\\work\\旧目录' } } } as Agent
+  const first = await h.runtime.start(member.assistantId, [{ type: 'text', text: '旧目录任务' }], new AbortController().signal, undefined, 'desktop', undefined, oldParent)
+  await complete(h.drivers.find(driver => driver.agent === first.child)!)
+  await first.activation.dispose()
+  h.options.ctx.provide('sessionPersistence', {
+    stat: async (id: string) => id === String(first.child.id) ? { header: { cwd: 'D:\\work\\旧目录' } } : undefined,
+  })
+  const newParent = { session: { header: { cwd: 'D:\\work\\新目录' } } } as Agent
+  const second = await h.runtime.start(member.assistantId, [{ type: 'text', text: '新目录任务' }], new AbortController().signal, undefined, 'desktop', undefined, newParent)
+  assert.notEqual(second.child.id, first.child.id, 'cwd 不一致时另开工作区会话，而不是拿旧会话触发目录门禁')
+  await complete(h.drivers.find(driver => driver.agent === second.child)!)
+  await second.activation.dispose()
+})
+
+test('工作区作用域会话被写句柄占用：清旧绑定并新建会话，第二次派单不被「渠道会话已变化」拒绝', async t => {
+  const h = await fixture(t)
+  h.allowChannelFollowup()
+  const member = h.store.directory.create(draft('工作区占用成员'))
+  const oldParent = { session: { header: { cwd: 'D:\work\旧目录' } } } as Agent
+  const first = await h.runtime.start(member.assistantId, [{ type: 'text', text: '第一次' }], new AbortController().signal, undefined, 'desktop', undefined, oldParent)
+  await complete(h.drivers.find(driver => driver.agent === first.child)!)
+  await first.activation.dispose()
+  h.options.ctx.provide('sessionPersistence', {
+    stat: async (id: string) => id === String(first.child.id) ? { header: { cwd: 'D:\work\旧目录' } } : undefined,
+  })
+  h.resumeBusy(10)
+  const newParent = { session: { header: { cwd: 'D:\work\新目录' } } } as Agent
+  const second = await h.runtime.start(member.assistantId, [{ type: 'text', text: '第二次' }], new AbortController().signal, undefined, 'desktop', undefined, newParent)
+  assert.notEqual(second.child.id, first.child.id, '旧会话被占时新建替代会话')
+  await complete(h.drivers.find(driver => driver.agent === second.child)!)
+  await second.activation.dispose()
+})
+
+test('用户开着成员会话（已接管）时总助理派活复用活会话：不 resume 不新开，任务回合完整结算', async t => {
+  const h = await fixture(t)
+  h.allowChannelFollowup()
+  const member = h.store.directory.create(draft('开着会话成员', { provider: '', model: '' }))
+  const id = `member-${randomUUID()}`
+  h.store.directory.setSession(member.assistantId, id)
+  const driver = await liveDriver(h, id)
+  await h.runtime.adoptSession(member.assistantId, driver.agent)
+  const parent = { session: { header: { cwd: 'D:\work\目录' } } } as Agent
+  const started = await h.runtime.start(member.assistantId, [{ type: 'text', text: '总助理派的任务' }], new AbortController().signal, 'task-1', 'desktop', undefined, parent)
+  assert.equal(started.child, driver.agent, '复用已接管的活会话，不另开新会话')
+  await driver.preStep()
+  const report = await driver.tool('structured_output', { summary: '完成', artifacts: ['a'], blockers: [], needsApproval: [] })
+  assert.equal(report.isError, false, '任务回合里 structured_output 可见可用')
+  await driver.request(); driver.startAttempt(); driver.finish(usage(10)); driver.end('completed', '任务回复')
+  const result = await started.activation.result
+  assert.equal(result.stopReason, 'completed')
+  assert.equal((result.structured as { summary?: string } | undefined)?.summary, '完成', '结构化报告被收割')
+  assert.match(JSON.stringify(result.output), /任务回复/)
+  await started.activation.dispose()
+  assert.equal(driver.disposeCalls, 0, '不释放用户开着的宿主活会话')
+  await driver.scope.dispose()
 })

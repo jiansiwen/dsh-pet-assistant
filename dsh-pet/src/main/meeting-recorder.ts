@@ -2026,6 +2026,7 @@ export class MeetingRecorder {
         this.minutesJobs.delete(meetingId)
       }
     }
+    if (summarize === undefined) return refuse('模型不可用（没有接入模型服务）；纪要保持本地模板版（未经模型）')
     const build = buildMinutesPrompt({
       meetingId,
       meetingName: meeting.name,

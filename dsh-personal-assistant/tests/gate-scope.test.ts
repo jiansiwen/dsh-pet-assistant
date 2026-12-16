@@ -2,6 +2,9 @@
  * 写类目标的范围收紧（M2-02）：规范化后再比对，符号链接越界、相似前缀、路径穿越一律拒绝，
  * 批准绑定的必须是执行时真正会写到的位置。用真实临时目录与目录联接（junction，无需管理员权限）验证。
  */
+import { execTestTool } from './support/tool-root.ts'
+import { installTestToolRoot } from './support/tool-root.ts'
+import { installPromptProjectionStub } from './support/prompt-host.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -90,8 +93,10 @@ test('规范化口径与工具细节：大小写、str_replace_editor 绝对路�
 
 async function gateHost(t: TestContext, root: string) {
   const ctx = new Context()
+  installPromptProjectionStub(ctx)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolRuntime)
+  installTestToolRoot(ctx)
   const key = { id: 'child' } as Agent
   let scope!: { ctx: Context; dispose(): Promise<void> }
   await ctx.plugin(Object.assign((inner: Context) => { scope = createScope(inner, key) }, { inject: ['tools', 'systemPrompt'] }))
@@ -114,7 +119,7 @@ async function gateHost(t: TestContext, root: string) {
     artifacts: [], originRequestId: null, originChannel: null, createdAt: 1, updatedAt: 1 })
   const approvals = new ApprovalService(store, { ttlMs: 60_000, runtimeEpoch: 'test' })
   installApprovalGate(key, { taskId: 'task', assistantId: 'chief', inputRevision: 1, approvals, label: 'run', workspaceRoot: root })
-  const run = (args: unknown) => ctx.tools.execute({ callId: 'call' as never, name: 'write', arguments: args, agent: key, signal: new AbortController().signal })
+  const run = (args: unknown) => execTestTool(ctx.tools, { callId: 'call', name: 'write', arguments: args, agent: key, signal: new AbortController().signal })
   return { approvals, calls, run }
 }
 

@@ -2,6 +2,9 @@
  * DSH 纪要专用会话：只读门禁、文件路径进首轮消息、取最终回复全文、改稿沿用同会话。
  * 用真实 SDK 的 tools/restrict 与 scope，代理驱动是替身。
  */
+import { execTestTool } from './support/tool-root.ts'
+import { installTestToolRoot } from './support/tool-root.ts'
+import { installPromptProjectionStub } from './support/prompt-host.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
@@ -27,8 +30,10 @@ interface Driver {
 
 async function harness() {
   const root = new Context()
+  installPromptProjectionStub(root)
   const plugins = [root.plugin(SystemPrompt, {}), root.plugin(ToolRuntime), root.plugin(AgentRegistry)]
   for (const plugin of plugins) await plugin
+  installTestToolRoot(root)
   for (const name of ['read', 'glob', 'grep', 'bash', 'write']) {
     root.tools.register(defineTool({
       name, description: '测试工具', parameters: {},
@@ -110,7 +115,7 @@ test('生成：专用会话只读门禁、首轮带文件路径、取最终回�
     const text = driver.inputs[0].content.filter(block => block.type === 'text').map(block => block.text).join('\n')
     assert.match(text, /D:\/ws\/transcript-r1\.md/)
     assert.match(text, /自主分段读取/)
-    const tool = (name: string) => h.root.tools.execute({ name, arguments: {}, callId: `c-${name}` as never, agent: driver.agent, signal: new AbortController().signal })
+    const tool = (name: string) => execTestTool(h.root.tools, { name, arguments: {}, callId: `c-${name}`, agent: driver.agent, signal: new AbortController().signal })
     assert.equal((await tool('bash')).isError, true, '副作用工具被门禁拦住')
     assert.equal((await tool('write')).isError, true)
     assert.equal((await tool('read')).isError, false, '只读三件套可用')

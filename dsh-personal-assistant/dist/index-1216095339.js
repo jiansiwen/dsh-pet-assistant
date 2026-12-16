@@ -874,12 +874,13 @@ var MemberDirectory = class {
       COALESCE(MAX(CASE WHEN scope IN ('total', 'both') THEN usage_through END), 0) AS total,
       COALESCE(MAX(CASE WHEN scope = 'both' THEN usage_through END), 0) AS cleared
       FROM member_quota_resets WHERE assistant_id = ?`).get(day, id);
+    const unlimited = profile.dailyTokenLimit === 0 && profile.totalTokenLimit === 0;
     let dailyUsed = 0, totalUsed = 0, dailyReserved = 0, totalReserved = 0, unknown = false;
     const rows = this.db.prepare(`SELECT seq, day, state, tokens, reserved FROM member_usage WHERE assistant_id = ?
       AND (seq > ? OR (day = ? AND seq > ?) OR (state = 'unknown' AND seq > ?))`).all(id, base.total, day, base.daily, base.cleared);
     for (const row of rows) {
       const seq = Number(row.seq);
-      if (row.state === "unknown" && seq > Number(base.cleared)) unknown = true;
+      if (row.state === "unknown" && seq > Number(base.cleared) && !unlimited) unknown = true;
       const count = Number(row.state === "finished" ? row.tokens : row.state === "pending" ? row.reserved : 0);
       if (seq > Number(base.total)) {
         if (row.state === "finished") totalUsed = saturatedAdd(totalUsed, count);
@@ -895,7 +896,6 @@ var MemberDirectory = class {
       profile.dailyTokenLimit === 0 ? MAX : profile.dailyTokenLimit - dailyUsed - dailyReserved,
       profile.totalTokenLimit === 0 ? MAX : profile.totalTokenLimit - totalUsed - totalReserved
     ));
-    const unlimited = profile.dailyTokenLimit === 0 && profile.totalTokenLimit === 0;
     return {
       view: {
         day,
@@ -5784,6 +5784,8 @@ var MemberRuntime = class {
   live = /* @__PURE__ */ new Map();
   managedAgents = /* @__PURE__ */ new WeakSet();
   adopted = /* @__PURE__ */ new Map();
+  /** 被接管的活会话（用户点开的成员会话）：总助理派活时直接在这条活会话里跑本轮，不 resume、不新开。 */
+  adoptedRunners = /* @__PURE__ */ new Map();
   stopped = false;
   constructor(options) {
     this.options = options;
@@ -5855,6 +5857,10 @@ var MemberRuntime = class {
     }
     try {
       const persistence = get.call(this.options.ctx, "sessionPersistence");
+      if (typeof persistence?.stat === "function") {
+        const cwd2 = (await persistence.stat(sessionId))?.header?.cwd;
+        return typeof cwd2 === "string" && cwd2 !== "" ? cwd2 : null;
+      }
       if (typeof persistence?.inspect !== "function") return null;
       const cwd = (await persistence.inspect(sessionId)).meta?.cwd;
       return typeof cwd === "string" && cwd !== "" ? cwd : null;
@@ -5917,6 +5923,8 @@ var MemberRuntime = class {
     const entry = this.adopted.get(agent);
     if (!entry) return;
     this.adopted.delete(agent);
+    const runner = this.adoptedRunners.get(String(agent.id));
+    if (runner?.agent === agent) this.adoptedRunners.delete(String(agent.id));
     await entry.dispose();
   }
   /** 只建空会话，不发起模型请求，也不替换成员的主工作会话。 */
@@ -5974,6 +5982,7 @@ var MemberRuntime = class {
     let pending;
     let preparing = false;
     let admitted = false;
+    let adoptDispatch = null;
     let turn;
     let ended;
     let error;
@@ -6007,6 +6016,8 @@ var MemberRuntime = class {
     const settleUnknown = () => {
       if (pending) settle(pending, false);
     };
+    const quotaLimited = profile.dailyTokenLimit > 0 || profile.totalTokenLimit > 0;
+    const unbilledFailure = (code, usage) => !quotaLimited || (code === "TRANSPORT" || code === "TIMEOUT") && !(usage && usage.inputTokens + usage.outputTokens > 0);
     const check = () => {
       runSignal.throwIfAborted();
       if (!admitted || ended !== void 0) throw new Error("\u6210\u5458\u8BF7\u6C42\u5C1A\u672A\u4EA4\u4ED8\u6216\u5DF2\u7ECF\u7ED3\u675F");
@@ -6036,6 +6047,10 @@ var MemberRuntime = class {
           }
         }
         if (owner) this.managedAgents.delete(owner);
+        if (adopt && owner) {
+          const existing = this.adoptedRunners.get(String(owner.id));
+          if (existing?.agent === owner) this.adoptedRunners.delete(String(owner.id));
+        }
         await handle?.dispose();
         settleUnknown();
         runSignal.removeEventListener("abort", abort);
@@ -6091,7 +6106,6 @@ var MemberRuntime = class {
       if (meetingAllowed) allowed.add("personal_assistant_meeting_artifacts");
       if (meetingAllowed && mailAllowed) allowed.add("personal_assistant_send_meeting_minutes");
       if (meetingAllowed && documentAllowed) for (const name2 of PRESENTATION_TOOLS) allowed.add(name2);
-      const quotaLimited = profile.dailyTokenLimit > 0 || profile.totalTokenLimit > 0;
       if (quotaLimited) allowed.delete("companion_meeting_minutes");
       if (documentAllowed && !quotaLimited && desktopBinding) allowed.add(DOCUMENT_PRESENTATION_TOOL);
       const analysisOnly = effectiveOrigin === "mail";
@@ -6108,7 +6122,21 @@ var MemberRuntime = class {
       const skillSaveAllowed = effectiveOrigin === "desktop" && !channelKey && !analysisOnly && typeof this.options.skills?.save === "function";
       if (skillSaveAllowed) allowed.add(SKILL_SAVE_TOOL);
       if (taskId) allowed.add("structured_output");
-      const permitsTool = (name2) => allowed.has(name2) || sideEffect.has(name2);
+      const permitsTool = (name2) => allowed.has(name2) || sideEffect.has(name2) || name2 === "structured_output" && adopt !== void 0 && adoptDispatch !== null;
+      const inheritedView = {};
+      ctx.tools.setHosts({
+        register: () => () => void 0,
+        include: (view) => {
+          inheritedView.get = view.get.bind(view);
+          inheritedView.getAll = view.getAll.bind(view);
+          return () => {
+            inheritedView.get = void 0;
+            inheritedView.getAll = void 0;
+          };
+        },
+        get: (name2, scope) => permitsTool(name2) ? inheritedView.get?.(name2, scope) : void 0,
+        getAll: (scope) => (inheritedView.getAll?.(scope) ?? []).filter((tool) => permitsTool(tool.name))
+      });
       ctx.on("system-prompt/assemble", async (_assembly, context, next) => {
         const assembled = await next();
         if (!owns(context.agent) || !assembled || typeof assembled !== "object") return assembled;
@@ -6118,7 +6146,6 @@ var MemberRuntime = class {
         };
         return {
           ...assembled,
-          ...Array.isArray(assembled.tools) ? { tools: assembled.tools.filter((tool) => permitsTool(tool.name)) } : {},
           ...Array.isArray(assembled.sections) ? { sections: assembled.sections.filter(permitsToolHint) } : {},
           ...Array.isArray(assembled.contexts) ? { contexts: assembled.contexts.filter(permitsToolHint) } : {}
         };
@@ -6559,7 +6586,7 @@ ${skillsText}
           }
         }));
       }
-      if (taskId) ctx.tools.register(defineTool2({
+      if (taskId || adopt !== void 0) ctx.tools.register(defineTool2({
         name: "structured_output",
         description: "\u63D0\u4EA4\u672C\u6B21\u4EFB\u52A1\u7684\u7ED3\u679C\uFF1B\u672A\u5B8C\u6210\u8981\u5728 blockers \u5199\u660E\u771F\u5B9E\u539F\u56E0\uFF0C\u6CA1\u6709\u963B\u788D\u6216\u5F85\u6279\u65F6\u76F8\u5E94\u5217\u8868\u4F20 []\u3002\u72EC\u7ACB\u9A8C\u6536\u4EE5\u771F\u5B9E\u56DE\u6267\u548C\u4EFB\u52A1\u7C7B\u578B\u4E3A\u51C6\u3002shape \u662F\u540C\u7C7B\u5DE5\u4F5C\u7684\u7B80\u77ED\u540D\u79F0\uFF0C\u62FF\u4E0D\u51C6\u7559\u7A7A\u3002",
         parameters: {
@@ -6579,6 +6606,7 @@ ${skillsText}
         },
         output: toolOutput,
         execute: async (args, exec) => {
+          if (adopt !== void 0 && adoptDispatch === null) throw new Error("\u5F53\u524D\u4E0D\u662F\u53EF\u63D0\u4EA4\u62A5\u544A\u7684\u4EFB\u52A1\u56DE\u5408");
           if (!owns(exec.agent) || !admitted || ended !== void 0 || runSignal.aborted || exec.signal.aborted) throw new Error("\u62A5\u544A\u6765\u6E90\u65E0\u6548\u6216\u8BF7\u6C42\u5DF2\u505C\u6B62");
           structured = { summary: args.summary, artifacts: [...args.artifacts], blockers: [...args.blockers], needsApproval: [...args.needsApproval] };
           try {
@@ -6597,6 +6625,9 @@ ${skillsText}
         error = void 0;
         output = [];
         replyEvents.length = 0;
+        structured = void 0;
+        reviewRequired = false;
+        reportExport = void 0;
         attempts.clear();
         if (!pending || pending.settled) pending = void 0;
         preparing = false;
@@ -6645,8 +6676,13 @@ ${skillsText}
         if (!owns(subject)) return next();
         const code = failure2?.code;
         if (code === "IMAGE_OFFLOAD_REQUIRED" || code === "CONTEXT_OVERFLOW") return await next();
+        if (unbilledFailure(code, pending?.usage)) {
+          if (pending) abandon(pending);
+          return await next();
+        }
         settleUnknown();
-        throw rememberError(new Error("\u6210\u5458\u6A21\u578B\u8BF7\u6C42\u5931\u8D25\uFF0C\u7528\u91CF\u53EF\u80FD\u672A\u77E5\uFF0C\u5DF2\u505C\u6B62\u91CD\u8BD5\uFF0C\u8BF7\u6838\u67E5\u989D\u5EA6\u8D26\u672C"));
+        const detail = failure2?.message;
+        throw rememberError(new Error(`\u6210\u5458\u6A21\u578B\u8BF7\u6C42\u5931\u8D25\uFF08${code ?? "UNKNOWN"}${detail ? `\uFF1A${detail}` : ""}\uFF09\uFF0C\u7528\u91CF\u53EF\u80FD\u672A\u77E5\uFF0C\u5DF2\u505C\u6B62\u91CD\u8BD5\uFF0C\u8BF7\u6838\u67E5\u989D\u5EA6\u8D26\u672C`));
       }, { prepend: true });
       const stream = (frame) => {
         if (frame.type === "start") {
@@ -6681,6 +6717,7 @@ ${skillsText}
           if (frame.chunk.reason.kind === "error") {
             const code = frame.chunk.reason.failure?.code;
             if (code === "IMAGE_OFFLOAD_REQUIRED" || code === "CONTEXT_OVERFLOW") abandon(attempt);
+            else if (unbilledFailure(code, attempt.usage)) abandon(attempt);
             else settle(attempt, false);
           } else if (attempt.usage) settle(attempt, true);
         } else if (frame.chunk.type === "text-delta") {
@@ -6730,6 +6767,60 @@ ${skillsText}
         nativePreset = true;
         setup(trackContext(adopt.agent.ctx, teardown), adopt.agent);
         this.managedAgents.add(adopt.agent);
+        const adoptedAgent = adopt.agent;
+        this.adoptedRunners.set(String(adoptedAgent.id), {
+          memberId,
+          agent: adoptedAgent,
+          run: async (blocks, turnTaskId, turnSignal) => {
+            if (pending || preparing || adoptedAgent.status === "running") throw new Error("\u8BE5\u6210\u5458\u6B63\u5728\u5904\u7406\u5176\u4ED6\u8BF7\u6C42\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5");
+            adoptDispatch = { taskId: turnTaskId ?? "task" };
+            const turnMessage = createUserMessage({ content: blocks, source: { kind: "user" } });
+            const onAbort = () => {
+              adoptedAgent.cancel({ kind: "parent" });
+            };
+            turnSignal.addEventListener("abort", onAbort, { once: true });
+            const finishTurn = (outcome) => {
+              adoptDispatch = null;
+              turnSignal.removeEventListener("abort", onAbort);
+              return outcome;
+            };
+            try {
+              adoptedAgent.followup(turnMessage);
+            } catch (cause) {
+              adoptDispatch = null;
+              turnSignal.removeEventListener("abort", onAbort);
+              throw cause;
+            }
+            const result2 = adoptedAgent.whenIdle().then(() => {
+              settleUnknown();
+              const streamed = replyEvents.map((event) => event.data.chunk.text).join("");
+              const blocksOut = output.length ? output : streamed ? [{ type: "text", text: streamed }] : [];
+              if (turnSignal.aborted) return finishTurn({ output: blocksOut, stopReason: "aborted", diagnostic: "\u6210\u5458\u8BF7\u6C42\u5DF2\u53D6\u6D88" });
+              if (error || ended !== "completed" || turn === void 0) {
+                return finishTurn({ output: blocksOut, stopReason: "error", diagnostic: error?.message ?? "\u6210\u5458\u8BF7\u6C42\u7F3A\u5C11\u672C\u6B21\u8F93\u5165\u7684\u6B63\u5E38\u7ED3\u675F\u8BC1\u636E" });
+              }
+              return finishTurn({ output: blocksOut, structured, stopReason: "completed" });
+            });
+            void result2.catch(() => void 0);
+            return { child: adoptedAgent, activation: {
+              childId: adoptedAgent.id,
+              name: String(adoptedAgent.id),
+              messageId: turnMessage.id,
+              result: result2,
+              dispose: async () => {
+                adoptDispatch = null;
+              },
+              replyEvents,
+              initialCursor: 0,
+              get reviewRequired() {
+                return reviewRequired;
+              },
+              get reportExport() {
+                return reportExport;
+              }
+            } };
+          }
+        });
       } else {
         const agentOptions = model(profile);
         const agents = hostAgentRegistry(this.options.ctx);
@@ -6748,6 +6839,22 @@ ${skillsText}
         previousSession = useSession ?? (sessionScope ? this.options.directory.getChannelSession(memberId, sessionScope) : profile.sessionId);
         if (useSession) memberCwd = await this.persistedSessionCwd(useSession) ?? void 0;
         sessionId = SessionId(previousSession ?? `${sessionScope ? "member-scoped" : "member"}-${randomUUID8()}`);
+        if (!adopt && previousSession !== null && effectiveOrigin === "desktop" && !channelKey && docScope === void 0 && !newTitle && !useSession) {
+          const live = this.adoptedRunners.get(String(sessionId));
+          if (live !== void 0 && live.memberId === memberId) {
+            const turned = await live.run(prompt2, taskId, runSignal);
+            const disposeTurn = turned.activation.dispose;
+            return { child: turned.child, activation: {
+              ...turned.activation,
+              dispose: async () => {
+                adoptDispatch = null;
+                await disposeTurn();
+                if (this.live.get(memberId) === lease) this.live.delete(memberId);
+                this.changed();
+              }
+            } };
+          }
+        }
         const presets = this.options.ctx.get?.("agentPresets");
         const presetId = presets?.defaultId;
         const compose = async (ctx, attached) => {
@@ -6785,6 +6892,7 @@ ${skillsText}
               }
               if (!useSession && ownedByWriter(cause)) {
                 if (isolatedScope) this.options.directory.clearChannelSession(memberId, isolatedScope);
+                else if (sessionScope) this.options.directory.clearChannelSession(memberId, sessionScope);
                 sessionId = SessionId(`member-${randomUUID8()}`);
                 this.options.log?.(`[member] ${profile.displayName} \u539F\u4F1A\u8BDD\u88AB\u5360\u7528\uFF0C\u5DF2\u65B0\u5EFA ${String(sessionId)} \u7EE7\u7EED\u672C\u6B21\u4EFB\u52A1`);
                 handle = await createFresh();
@@ -6812,6 +6920,7 @@ ${skillsText}
       this.changed();
       if (newTitle) return { child: owner, activation: {
         childId: owner.id,
+        name: String(owner.id),
         messageId: message.id,
         result: Promise.resolve({ stopReason: "completed", output: [] }),
         dispose: release,
@@ -6838,6 +6947,7 @@ ${skillsText}
       void result.catch(() => void 0);
       return { child: owner, activation: {
         childId: owner.id,
+        name: String(owner.id),
         messageId: message.id,
         result,
         dispose: release,
@@ -15453,11 +15563,9 @@ var TeamService = class {
       label: runId,
       signal,
       delivery: "caller",
-      request: {
-        prompt: this.buildPrompt(member, task, plan),
-        parent: parentAgent,
-        outputSchema: REPORT_SCHEMA
-      }
+      prompt: this.buildPrompt(member, task, plan),
+      parent: parentAgent,
+      outputSchema: REPORT_SCHEMA
     });
     const child = activation.messageId === void 0 ? void 0 : this.ctx.agents.get(activation.childId);
     return { activation, child };

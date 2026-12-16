@@ -86,7 +86,7 @@ function teamFixture(t: TestContext) {
     agents: { get: (id: string) => id === child.id ? child : undefined },
     subagents: {
       startActivation: async (spec: SubagentActivationSpec) => {
-        requests.push({ ...spec.request, label: spec.label, signal: spec.signal })
+        requests.push({ ...spec })
         return { childId: child.id, messageId: '测试消息', result: result.promise, dispose: () => dispose() }
       },
     },

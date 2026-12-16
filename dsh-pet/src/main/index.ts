@@ -5678,6 +5678,7 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
       bounds: settings.bounds,
       positions: settings.positions,
       characters: settings.characters,
+      loopActions: settings.loopActions,
       stepDownMembers: settings.stepDownMembers ?? [],
       layoutVersion: settings.layoutVersion,
       idleSleepMinutes: settings.idleSleepMinutes,
@@ -5701,7 +5702,7 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
 
   ipcMain.handle(
     'save-settings',
-    (event, patch: { bounds?: { x: number; y: number }; positions?: Record<string, { x: number; y: number }>; voiceConversation?: boolean; continuousVoice?: boolean; readReplies?: boolean; meetingDocumentAutoApprove?: boolean; meetingIntegrityBypass?: boolean; meetingEgressAutoApprove?: boolean; skipLocalConfirm?: boolean; docRootsOpen?: boolean; meetingFastTranscribe?: boolean; memberHandover?: boolean; meetingSpeakerCounts?: { mic: number; loopback: number }; idleSleepMinutes?: number; sleepMinutes?: number; chatDock?: 'top' | 'auto'; chatSize?: { width: number; height: number }; stepDownMembers?: string[]; characters?: Record<string, { skin?: string }>; agentVoiceDesign?: string; agentVoiceId?: string; agentVoiceSample?: string; agentVoiceSampleMime?: string; agentVoiceStyle?: string; docSpeechMode?: 'source' | 'ai'; docInterruptHotkey?: string; docRestHotkey?: string; docResumeHotkey?: string; petScale?: number; petOpacity?: number; petDock?: boolean; dockedAt?: 'left' | 'right' | 'top' | 'bottom' | null }) => {
+    (event, patch: { bounds?: { x: number; y: number }; positions?: Record<string, { x: number; y: number }>; voiceConversation?: boolean; continuousVoice?: boolean; readReplies?: boolean; meetingDocumentAutoApprove?: boolean; meetingIntegrityBypass?: boolean; meetingEgressAutoApprove?: boolean; skipLocalConfirm?: boolean; docRootsOpen?: boolean; meetingFastTranscribe?: boolean; memberHandover?: boolean; meetingSpeakerCounts?: { mic: number; loopback: number }; idleSleepMinutes?: number; sleepMinutes?: number; chatDock?: 'top' | 'auto'; chatSize?: { width: number; height: number }; stepDownMembers?: string[]; characters?: Record<string, { skin?: string }>; agentVoiceDesign?: string; agentVoiceId?: string; agentVoiceSample?: string; agentVoiceSampleMime?: string; agentVoiceStyle?: string; docSpeechMode?: 'source' | 'ai'; docInterruptHotkey?: string; docRestHotkey?: string; docResumeHotkey?: string; petScale?: number; petOpacity?: number; petDock?: boolean; dockedAt?: 'left' | 'right' | 'top' | 'bottom' | null; loopActions?: Record<string, { working?: string | null; resting?: string | null }> }) => {
       if (!patch || typeof patch !== 'object') return { ok: false }
       if ('stepDownMembers' in patch && (!stageSender(event) || !Array.isArray(patch.stepDownMembers) || patch.stepDownMembers.some(id => typeof id !== 'string'))) return { ok: false }
       for (const flag of ['meetingDocumentAutoApprove', 'meetingIntegrityBypass', 'meetingEgressAutoApprove', 'skipLocalConfirm', 'docRootsOpen', 'meetingFastTranscribe'] as const) {
@@ -5729,6 +5730,25 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
        * 直接把 patch 写进去会把其它角色（包括它的 randomActions）一起清掉。
        * skin 合法性交给 settings.normalize 判（内置三项 + 已登记自定义皮肤），这里不重复白名单。
        */
+      // 循环动作编排：与已存的按形象合并，只改传进来的那个形象；值只认动作名或 null。
+      let loopActionsPatch: Record<string, { working?: string | null; resting?: string | null }> | null = null
+      if (patch.loopActions !== undefined) {
+        if (!stageSender(event) || !patch.loopActions || typeof patch.loopActions !== 'object' || Array.isArray(patch.loopActions)) return { ok: false }
+        const merged: Record<string, { working?: string | null; resting?: string | null }> = { ...(loadSettings().loopActions ?? {}) }
+        for (const [skin, value] of Object.entries(patch.loopActions)) {
+          if (!skin || skin.length > 128 || !value || typeof value !== 'object') return { ok: false }
+          const entry: { working?: string | null; resting?: string | null } = { ...(merged[skin] ?? {}) }
+          for (const slot of ['working', 'resting'] as const) {
+            if (!(slot in value)) continue
+            const action = (value as Record<string, unknown>)[slot]
+            if (action === null) entry[slot] = null
+            else if (typeof action === 'string' && action !== '' && action.length <= 64) entry[slot] = action
+            else return { ok: false }
+          }
+          merged[skin] = entry
+        }
+        loopActionsPatch = merged
+      }
       let charactersPatch: Record<string, { skin: string; randomActions?: string[] }> | null = null
       if (patch.characters !== undefined) {
         if (!stageSender(event) || !patch.characters || typeof patch.characters !== 'object' || Array.isArray(patch.characters)) return { ok: false }
@@ -5797,6 +5817,7 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
           ? { dockedAt: patch.dockedAt }
           : {}),
         ...(Array.isArray(patch.stepDownMembers) ? { stepDownMembers: patch.stepDownMembers } : {}),
+        ...(loopActionsPatch ? { loopActions: loopActionsPatch } : {}),
         /*
          * 形象覆盖：只接受舞台窗口发来的、形状是 { [assistantId]: { skin } } 的对象。
          * skin 的合法性交给 settings.normalize 判（内置三项 + 已登记的自定义皮肤），

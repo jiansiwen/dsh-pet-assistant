@@ -40,6 +40,7 @@ const fail = (error: unknown): Result => ({ ok: false, error: error instanceof E
 export class AssetStudio {
   private win: BrowserWindow | null = null
   private ffmpegCache: { at: number; value: string | null } | null = null
+  private readonly resumingActions = new Set<string>()
   private readonly deps: AssetStudioDeps
 
   constructor(deps: AssetStudioDeps) {
@@ -169,6 +170,22 @@ export class AssetStudio {
     this.handle('asset-studio-cancel-job', (input) => {
       this.deps.pipeline.cancel(String((input as { id: string }).id))
       return ok()
+    })
+
+    // 生成中的作业可能因重启/跨进程断了轮询，状态停在半路；这里主动续跑：
+    // 复用已提交的任务 ID 只查询不重提，服务端已完成就立刻下载进预览区。
+    this.handle('asset-studio-resume-action', async (input) => {
+      const id = String((input as { id: string }).id)
+      const job = this.deps.pipeline.listJobs().find(item => item.id === id)
+      if (!job || job.kind !== 'action') return fail('作业不存在或不是单动作作业')
+      if (this.resumingActions.has(id)) return fail('这个作业正在查询中')
+      this.resumingActions.add(id)
+      try {
+        const done = await this.deps.pipeline.runAction(id)
+        return ok(done)
+      } finally {
+        this.resumingActions.delete(id)
+      }
     })
 
     this.handle('asset-studio-rerun-post', (input) => {

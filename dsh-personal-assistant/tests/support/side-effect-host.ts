@@ -5,6 +5,9 @@
  * 调用由测试直接走真实 ToolRuntime 的 ctx.tools.execute —— pre-execute、守卫、tools/execute、
  * tools/result 全是宿主自己的管线，门禁与账本行为不靠假对象自证。工具体只记录调用，不碰真实文件与进程。
  */
+import { execTestTool } from './tool-root.ts'
+import { installTestToolRoot } from './tool-root.ts'
+import { installPromptProjectionStub } from './prompt-host.ts'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -67,8 +70,10 @@ export interface HostOptions {
 
 export async function sideEffectHost(t: TestContext, options: HostOptions = {}) {
   const ctx = new Context()
+  installPromptProjectionStub(ctx)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolRuntime)
+  installTestToolRoot(ctx)
   if (options.stallBeforeDispatch) ctx.on('tools/execute', () => new Promise<never>(() => undefined))
   const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'dsh-side-effect-')))
   const workspace = path.join(dir, 'ws')
@@ -135,7 +140,7 @@ export async function sideEffectHost(t: TestContext, options: HostOptions = {}) 
     subagents: {
       start,
       startActivation: async (input: SubagentActivationSpec) => {
-        const run = await start(input.provider, { ...input.request, label: input.label, signal: input.signal })
+        const run = await start(input.provider, { prompt: input.prompt, parent: input.parent, ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }), label: input.label, signal: input.signal } as never)
         return { id: child.agent.id, childId: child.agent.id, messageId: `message-${requests.length}`,
           result: run.result, dispose: run.dispose }
       },
@@ -158,7 +163,7 @@ export async function sideEffectHost(t: TestContext, options: HostOptions = {}) 
 
   let callSeq = 0
   const exec = (name: string, args: unknown, agent: Agent = child.agent, signal = new AbortController().signal) =>
-    ctx.tools.execute({ callId: `call-${++callSeq}` as never, name, arguments: args, agent, signal })
+    execTestTool(ctx.tools, { callId: `call-${++callSeq}`, name, arguments: args, agent, signal })
 
   /** 提交一项总助理的副作用任务并跑到「子代理已启动、精确门禁已就位」。 */
   const startSideEffect = async (goal = '按批准写文件') => {

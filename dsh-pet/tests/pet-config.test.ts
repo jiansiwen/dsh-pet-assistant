@@ -74,6 +74,11 @@ test('候选动作：内置生活动作 + 该皮肤登记的动作，去重保�
   assert.equal(ACTION_LABELS['recite-poem'], '念诗')
 })
 
+test('收步过渡段不进可勾选候选：由状态机自动插播，勾选它没有意义', () => {
+  const withStop = [{ ...CUSTOM, actions: ['walk-stop', 'swagger-stop', 'jump'] }]
+  assert.deepEqual(candidateActions('nezha', withStop), ['walk', 'jump', 'wave', 'read', 'play', 'write'])
+})
+
 test('改形象：必须是已登记皮肤；换皮后随机集合按该皮肤重置', () => {
   const base = {
     characters: { 'member-tangseng': { skin: 'panda', randomActions: ['walk', 'jump'] } },

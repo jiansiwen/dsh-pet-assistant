@@ -55,7 +55,7 @@ test('总助理的只读任务使用独立运行与只读守卫，不放行插�
   const task = f.team.submitTask({ goal: '只读分析', ownerId: 'member-tangseng', toolScope: 'read-only' })
   const outcome = await f.team.runTask(task.taskId, f.parent, signal())
   assert.equal(f.requests[0]?.delivery, 'caller')
-  assert.equal(f.requests[0]?.request.parent, f.parent)
+  assert.equal(f.requests[0]?.parent, f.parent)
   assert.equal(outcome?.task.status, 'done')
   assert.equal(f.startupGuards.length, 0)
   assert.equal(f.disposed(), 1)
@@ -325,7 +325,7 @@ test('默认配置不设累计预算：未指定预算的任务直接启动；�
   assert.equal(f.requests.length, 1)
   assert.equal(started?.task.budgetTokens, 0)
   assert.equal(started?.task.status, 'done')
-  assert.equal(f.requests[0]?.request.agentOptions, undefined, '不覆盖子代理的单次输出上限，沿用父会话')
+  assert.equal(f.requests[0]?.agentOptions, undefined, '不覆盖子代理的单次输出上限，沿用父会话')
   const refused = await f.team.runTask(f.team.submitTask({ goal: '显式预算', budgetTokens: 5000 }).taskId, f.parent, signal())
   assert.equal(refused?.task.status, 'blocked')
   assert.equal(refused?.stopReason, 'budget-unsupported')
@@ -349,7 +349,7 @@ test('只读子代理能用宿主自身层的 structured_output 交回报告，r
   assert.equal(checked, true, '启动替身内的断言必须实际执行完毕')
   assert.equal(outcome?.task.status, 'done')
   assert.equal(f.childGuards[0]!({ agent: f.child, name: 'structured_output', signal: signal() } as never), undefined)
-  assert.ok(f.requests[0]?.request.outputSchema)
+  assert.ok(f.requests[0]?.outputSchema)
 })
 
 test('专家查询、事件、领取和取消都隔离同团队同成员的普通任务', async t => {

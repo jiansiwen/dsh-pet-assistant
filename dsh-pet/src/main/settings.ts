@@ -66,6 +66,8 @@ export interface PetSettings {
    * 换个皮肤不该顺带改掉谁能写文件（design.md §2.2「换形象不换身份和记忆」）。
    */
   characters?: Record<string, { skin: string; randomActions?: string[] }>
+  /** 按形象的状态档循环动作（键是 skinId）：working/resting 为动作名或 null（跟随默认）。 */
+  loopActions?: Record<string, { working?: string | null; resting?: string | null }>
   /** 用户手动"让TA退下"的成员 assistantId 列表；持久化，召唤/重启不自动复活，直到手动请回。 */
   stepDownMembers?: string[]
   /** 每个成员的音色（键是 assistantId）：克隆样本 > 设计描述 > 预置音色；成员编辑窗写入。 */
@@ -274,6 +276,20 @@ function normalize(raw: Partial<PetSettings>): PetSettings {
     }
   }
   merged.characters = characters
+
+  // 循环动作编排逐形象校验：键是皮肤名、值是动作名或 null；非法条目丢掉而不是带病生效。
+  const loopActions: Record<string, { working?: string | null; resting?: string | null }> = {}
+  for (const [key, value] of Object.entries(merged.loopActions ?? {})) {
+    if (!key || key.length > 128 || !value || typeof value !== 'object') continue
+    const entry: { working?: string | null; resting?: string | null } = {}
+    for (const slot of ['working', 'resting'] as const) {
+      const action = (value as Record<string, unknown>)[slot]
+      if (action === null) entry[slot] = null
+      else if (typeof action === 'string' && action !== '' && action.length <= 64) entry[slot] = action
+    }
+    loopActions[key] = entry
+  }
+  merged.loopActions = loopActions
 
   // 手动退下名单：只留非空字符串、去重、限量，防止手改设置塞进任意内容。
   merged.stepDownMembers = [...new Set((Array.isArray(merged.stepDownMembers) ? merged.stepDownMembers : [])
