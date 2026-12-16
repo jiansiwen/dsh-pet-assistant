@@ -1139,7 +1139,7 @@ test('不限量成员即使存在未知用量也不阻断继续请求', async t 
   h.store.directory.beginUsage(member.assistantId, 'req-unknown')
   h.store.directory.finishUsage('req-unknown', null)
   const quota = h.store.directory.quota(member.assistantId)
-  assert.equal(quota.unknown, true)
+  assert.equal(quota.unknown, false, '不限量历史未知不显示脏标记')
   assert.equal(quota.blocked, false, '日/总都是 0（不限量）时未知用量不影响准入')
   h.store.directory.checkAvailable(member.assistantId)
 })
@@ -1219,4 +1219,80 @@ test('成员正忙时会话接管立即拒绝，不排队不打断', async t => 
   await complete(first.driver)
   await first.activation.dispose()
   await driver.scope.dispose()
+})
+
+const requestError = (h: Awaited<ReturnType<typeof fixture>>, d: Driver, code: string, message: string) =>
+  agentEvents(h.root, d.agent).waterfall('agent/request-error',
+    { ...d.payload(), provider: 'lakala-pri', failure: { code, message }, retryPolicy: undefined },
+    async () => ({ kind: 'retry' }))
+
+test('不限量成员连接失败：删预留交宿主重试，不写未知脏标记', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('不限量成员', { provider: '', model: '', dailyTokenLimit: 0, totalTokenLimit: 0 }))
+  const first = await h.start(member.assistantId)
+  const d = first.driver
+  await d.preStep(); await d.request()
+  const action = await requestError(h, d, 'TRANSPORT', 'Connection error.')
+  assert.equal(action.kind, 'retry', '无额度可保护，交宿主重试')
+  const q = h.store.directory.quota(member.assistantId)
+  assert.equal(q.unknown, false, '不写未知脏标记')
+  assert.equal(q.dailyReserved, 0, '预留已删')
+  assert.equal((await d.request()).maxTokens, 80, '重试不被未结算阻挡')
+  d.startAttempt(); d.finish(usage(10)); d.end('completed', '重试后回复')
+  await first.activation.dispose()
+})
+
+test('有限额成员零用量连接失败/超时：删预留允许重试，不记未知', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('限额成员', { provider: '', model: '' }))
+  const first = await h.start(member.assistantId)
+  const d = first.driver
+  await d.preStep(); await d.request()
+  const action = await requestError(h, d, 'TIMEOUT', 'Request timed out.')
+  assert.equal(action.kind, 'retry')
+  const q = h.store.directory.quota(member.assistantId)
+  assert.equal(q.unknown, false)
+  assert.equal(q.dailyReserved, 0)
+  d.startAttempt(); d.finish(usage(10)); d.end('completed', '重试后回复')
+  await first.activation.dispose()
+})
+
+test('有限额成员可能已计费的失败：记未知停重试，文案带真实失败码', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('限额成员乙', { provider: '', model: '' }))
+  const first = await h.start(member.assistantId)
+  const d = first.driver
+  await d.preStep(); await d.request()
+  await assert.rejects(() => requestError(h, d, 'PROVIDER', 'upstream 500'), /PROVIDER：upstream 500/)
+  assert.equal(h.store.directory.quota(member.assistantId).unknown, true)
+  await first.activation.dispose()
+})
+
+test('流内零用量连接错误：删预留不记未知，下一请求不被阻挡', async t => {
+  const h = await fixture(t)
+  const member = h.store.directory.create(draft('流内失败成员', { provider: '', model: '' }))
+  const first = await h.start(member.assistantId)
+  const d = first.driver
+  await d.preStep(); await d.request(); d.startAttempt()
+  d.finish(undefined, true, 'TRANSPORT')
+  const q = h.store.directory.quota(member.assistantId)
+  assert.equal(q.unknown, false)
+  assert.equal(q.dailyReserved, 0)
+  assert.equal((await d.request()).maxTokens, 80)
+  d.startAttempt(); d.finish(usage(10)); d.end('completed', '重试后回复')
+  await first.activation.dispose()
+})
+
+test('不限量成员的历史未知记录不再显示脏标记，有限额成员仍显示', async t => {
+  const h = await fixture(t)
+  const free = h.store.directory.create(draft('历史未知不限量', { dailyTokenLimit: 0, totalTokenLimit: 0 }))
+  const limited = h.store.directory.create(draft('历史未知有限额'))
+  for (const m of [free, limited]) {
+    const req = `req-${m.assistantId}`
+    h.store.directory.beginUsage(m.assistantId, req)
+    h.store.directory.finishUsage(req, null)
+  }
+  assert.equal(h.store.directory.quota(free.assistantId).unknown, false, '不限量无上限可突破，不显示脏标记')
+  assert.equal(h.store.directory.quota(free.assistantId).blocked, false)
+  assert.equal(h.store.directory.quota(limited.assistantId).unknown, true, '有限额仍需核查')
 })

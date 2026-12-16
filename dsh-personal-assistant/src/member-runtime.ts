@@ -541,6 +541,10 @@ export class MemberRuntime {
       this.changed()
     }
     const settleUnknown = (): void => { if (pending) settle(pending, false) }
+    const quotaLimited = profile.dailyTokenLimit > 0 || profile.totalTokenLimit > 0
+    /** 无计费证据的失败：不限量成员一律无额度可保护；有限额成员只认零用量的连接失败/超时。 */
+    const unbilledFailure = (code: string | undefined, usage: TokenUsage | undefined): boolean =>
+      !quotaLimited || ((code === 'TRANSPORT' || code === 'TIMEOUT') && !(usage && usage.inputTokens + usage.outputTokens > 0))
     const check = (): MemberProfile => {
       runSignal.throwIfAborted()
       if (!admitted || ended !== undefined) throw new Error('成员请求尚未交付或已经结束')
@@ -622,7 +626,6 @@ export class MemberRuntime {
       if (meetingAllowed) allowed.add('personal_assistant_meeting_artifacts')
       if (meetingAllowed && mailAllowed) allowed.add('personal_assistant_send_meeting_minutes')
       if (meetingAllowed && documentAllowed) for (const name of PRESENTATION_TOOLS) allowed.add(name)
-      const quotaLimited = profile.dailyTokenLimit > 0 || profile.totalTokenLimit > 0
       // 纪要生成走共享桌面会话，不进成员用量账本；有限额的成员不能借这条路径绕开停线。
       if (quotaLimited) allowed.delete('companion_meeting_minutes')
       if (documentAllowed && !quotaLimited && desktopBinding) allowed.add(DOCUMENT_PRESENTATION_TOOL)
@@ -1081,9 +1084,16 @@ export class MemberRuntime {
         // 这时既不能判死，也不能结算成"未知用量"（会让不限量成员也背上账本脏标记）。
         const code = (failure as { code?: string } | undefined)?.code
         if (code === 'IMAGE_OFFLOAD_REQUIRED' || code === 'CONTEXT_OVERFLOW') return await next()
+        // 没拿到响应/零用量的连接失败与超时不存在计费证据；不限量成员更没有额度可保护。
+        // 这两类删预留、交宿主重试，不写未知脏标记，也不把连接问题报成额度问题。
+        if (unbilledFailure(code, pending?.usage)) {
+          if (pending) abandon(pending)
+          return await next()
+        }
         settleUnknown()
         // 失败请求是否被供应商计费不能猜测；不让宿主重试绕过持久账本。
-        throw rememberError(new Error('成员模型请求失败，用量可能未知，已停止重试，请核查额度账本'))
+        const detail = (failure as { message?: string } | undefined)?.message
+        throw rememberError(new Error(`成员模型请求失败（${code ?? 'UNKNOWN'}${detail ? `：${detail}` : ''}），用量可能未知，已停止重试，请核查额度账本`))
       }, { prepend: true })
       const stream = (frame: AssistantStreamFrame): void => {
         if (frame.type === 'start') {
@@ -1118,6 +1128,7 @@ export class MemberRuntime {
             // 图片/上下文预算超限：请求没有发出去、没有计费，宿主会卸载旧图后重试。
             const code = (frame.chunk.reason.failure as { code?: string } | undefined)?.code
             if (code === 'IMAGE_OFFLOAD_REQUIRED' || code === 'CONTEXT_OVERFLOW') abandon(attempt)
+            else if (unbilledFailure(code, attempt.usage)) abandon(attempt)
             else settle(attempt, false)
           } else if (attempt.usage) settle(attempt, true)
           // 没有 usage 时保持 pending；会话 assistant/message 通常随后带来用量快照。

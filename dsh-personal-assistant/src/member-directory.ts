@@ -466,13 +466,17 @@ toolPolicy: { mode: 'read-only', denyTools: [...current.toolPolicy.denyTools] },
       COALESCE(MAX(CASE WHEN scope IN ('total', 'both') THEN usage_through END), 0) AS total,
       COALESCE(MAX(CASE WHEN scope = 'both' THEN usage_through END), 0) AS cleared
       FROM member_quota_resets WHERE assistant_id = ?`).get(day, id) as Row
+    // 日/总都填 0 = 不限额：此时"用量未知"不影响准入（没有上限可被突破），
+    // 也不该拦着用户去核查账本 —— 否则界面上写着"不限"，实际却要求先重置额度。
+    const unlimited = profile.dailyTokenLimit === 0 && profile.totalTokenLimit === 0
     let dailyUsed = 0, totalUsed = 0, dailyReserved = 0, totalReserved = 0, unknown = false
     const rows = this.db.prepare(`SELECT seq, day, state, tokens, reserved FROM member_usage WHERE assistant_id = ?
       AND (seq > ? OR (day = ? AND seq > ?) OR (state = 'unknown' AND seq > ?))`)
       .all(id, base.total, day, base.daily, base.cleared) as Row[]
     for (const row of rows) {
       const seq = Number(row.seq)
-      if (row.state === 'unknown' && seq > Number(base.cleared)) unknown = true
+      // 不限量成员没有上限可被突破，历史未知记录不再显示成脏标记（数据原样保留）。
+      if (row.state === 'unknown' && seq > Number(base.cleared) && !unlimited) unknown = true
       const count = Number(row.state === 'finished' ? row.tokens : row.state === 'pending' ? row.reserved : 0)
       if (seq > Number(base.total)) {
         if (row.state === 'finished') totalUsed = saturatedAdd(totalUsed, count)
@@ -486,9 +490,6 @@ toolPolicy: { mode: 'read-only', denyTools: [...current.toolPolicy.denyTools] },
     const remaining = Math.max(0, Math.min(profile.maxTokens,
       profile.dailyTokenLimit === 0 ? MAX : profile.dailyTokenLimit - dailyUsed - dailyReserved,
       profile.totalTokenLimit === 0 ? MAX : profile.totalTokenLimit - totalUsed - totalReserved))
-    // 日/总都填 0 = 不限额：此时"用量未知"不影响准入（没有上限可被突破），
-    // 也不该拦着用户去核查账本 —— 否则界面上写着"不限"，实际却要求先重置额度。
-    const unlimited = profile.dailyTokenLimit === 0 && profile.totalTokenLimit === 0
     return { view: { day, dailyUsed, totalUsed, dailyReserved, totalReserved,
       dailyTokenLimit: profile.dailyTokenLimit, totalTokenLimit: profile.totalTokenLimit,
       thresholdPercent: profile.thresholdPercent, unknown, blocked: !profile.enabled || (!unlimited && unknown) || remaining < 1, revision: this.quotaRevision(id) },

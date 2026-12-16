@@ -418,7 +418,7 @@ test('日额度与总额度都为 0 = 不限：用量未知也不拦请求、不
   dir.beginUsage(member.assistantId, '未知用量-不限成员', now)
   dir.finishUsage('未知用量-不限成员', null, now)
   const view = dir.quota(member.assistantId, now)
-  assert.equal(view.unknown, true)
+  assert.equal(view.unknown, false, '不限量没有上限可突破，历史未知不再显示脏标记')
   assert.equal(view.blocked, false)
   assert.doesNotThrow(() => dir.checkAvailable(member.assistantId, now))
   assert.equal(dir.requests().length, 0)
