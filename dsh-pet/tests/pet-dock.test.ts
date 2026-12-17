@@ -15,6 +15,7 @@ import {
   DOCK_TONES,
   dockEdge,
   dockPosition,
+  dockDragPosition,
   dockStatusTone,
   isDockClick,
 } from '../src/renderer/pet-dock.ts'
@@ -142,4 +143,18 @@ describe('单击与拖拽的区分', () => {
     assert.equal(isDockClick(5, 5, 10), true)
     assert.equal(isDockClick(0, 11, 10), false)
   })
+})
+
+
+it('停靠态沿边拖动：贴原边、只沿边方向移动，并夹在工作区内', () => {
+  const area = { left: 0, top: 0, width: 1920, height: 1030 }
+  // 左边：横向钉死在内边距，纵向随意但要夹住
+  assert.deepEqual(dockDragPosition('left', { left: 500, top: 400 }, area), { left: 8, top: 400 })
+  assert.deepEqual(dockDragPosition('left', { left: 0, top: -200 }, area), { left: 8, top: 8 })
+  assert.deepEqual(dockDragPosition('left', { left: 0, top: 5000 }, area), { left: 8, top: 974 })
+  // 右边
+  assert.deepEqual(dockDragPosition('right', { left: 0, top: 300 }, area), { left: 1864, top: 300 })
+  // 上/下边：纵向钉死，横向夹住
+  assert.deepEqual(dockDragPosition('top', { left: 900, top: 500 }, area), { left: 900, top: 8 })
+  assert.deepEqual(dockDragPosition('bottom', { left: 5000, top: 0 }, area), { left: 1864, top: 974 })
 })

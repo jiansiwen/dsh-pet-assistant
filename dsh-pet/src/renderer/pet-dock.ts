@@ -41,6 +41,10 @@ export const DOCK_THRESHOLD = 8
  * 所以触摸类指针在调用处放宽（见 DockedPet），鼠标保持这个紧的值。
  */
 export const DOCK_CLICK_TOLERANCE = 4
+/** 鼠标按下到开始算拖动的位移阈值：点击手抖常有 4–8px，太小会把"点一下"误判成拖动。 */
+export const DOCK_DRAG_THRESHOLD = 12
+/** 触摸/触控笔的拖动阈值：落点漂移更大，放宽一点。 */
+export const DOCK_TOUCH_DRAG_THRESHOLD = 16
 
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom'
 
@@ -134,4 +138,29 @@ export const DOCK_TONES: Readonly<Record<DockTone, { color: string; breathing: b
 /** 手势是否算"单击"（用于停靠态恢复）。 */
 export function isDockClick(dx: number, dy: number, tolerance = DOCK_CLICK_TOLERANCE): boolean {
   return Math.hypot(dx, dy) <= tolerance
+}
+
+/** 停靠态被拖动后的位置：贴在原边上，只沿边方向移动。 */
+export interface DockPoint {
+  readonly edge: DockEdge
+  readonly left: number
+  readonly top: number
+}
+
+/**
+ * 沿停靠边拖动：垂直边只改上下、水平边只改左右，并夹在工作区内（含贴边内边距）。
+ * 这样小圆永远不会被拖离屏幕或缩成半个。
+ */
+export function dockDragPosition(edge: DockEdge, desired: { left: number; top: number }, workArea: WorkArea): { left: number; top: number } {
+  const clamp = (value: number, lo: number, hi: number): number => Math.min(Math.max(value, lo), hi)
+  const minX = workArea.left + DOCK_INSET
+  const maxX = workArea.left + Math.max(DOCK_INSET, workArea.width - DOCK_INSET - DOCK_SIZE)
+  const minY = workArea.top + DOCK_INSET
+  const maxY = workArea.top + Math.max(DOCK_INSET, workArea.height - DOCK_INSET - DOCK_SIZE)
+  switch (edge) {
+    case 'left': return { left: minX, top: Math.round(clamp(desired.top, minY, maxY)) }
+    case 'right': return { left: maxX, top: Math.round(clamp(desired.top, minY, maxY)) }
+    case 'top': return { left: Math.round(clamp(desired.left, minX, maxX)), top: minY }
+    case 'bottom': return { left: Math.round(clamp(desired.left, minX, maxX)), top: maxY }
+  }
 }

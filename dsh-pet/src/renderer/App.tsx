@@ -17,7 +17,7 @@ import { useSession } from './useSession.js'
 import { useChatDelta } from './useChatDelta.js'
 import { usePresence } from './usePresence.js'
 import { PET_OPACITIES, PET_SCALES, normalizePetOpacity, normalizePetScale, type PetOpacity, type PetScale } from './pet-appearance.js'
-import { dockEdge, dockPosition, dockStatusTone, type DockEdge } from './pet-dock.js'
+import { dockDragPosition, dockEdge, dockPosition, dockStatusTone, type DockEdge } from './pet-dock.js'
 import DockedPet from './DockedPet.js'
 import { PET_WIDTH } from './pet-metrics.js'
 import { HOVER_CLOSE_MS, HOVER_OPEN_MS, hoverActions, initialHover, reduceHover, type HoverEventKind } from './hover-toolbar.js'
@@ -868,6 +868,7 @@ export default function App() {
   const [petDock, setPetDock] = useState(true)
   /** 当前停靠：哪个角色收在哪个边；null = 没有停靠。 */
   const [docked, setDocked] = useState<{ id: string; edge: DockEdge } | null>(null)
+  const [dockPoint, setDockPoint] = useState<{ edge: DockEdge; left: number; top: number } | null>(null)
   /** 重启后要恢复的停靠边（等角色名单到位再解析成具体角色）。 */
   const pendingDock = useRef<DockEdge | null>(null)
   const conversation = useRef(new VoiceConversation()).current
@@ -1190,6 +1191,7 @@ export default function App() {
       setPetDock(state.petDock !== false)
       // 停靠边先记下来：此刻还不知道该由哪个角色代表，等名单到位再解析。
       pendingDock.current = state.dockedAt ?? null
+      setDockPoint(state.dockPoint ?? null)
       if (state.chatSize && Number.isFinite(state.chatSize.width) && Number.isFinite(state.chatSize.height)) {
         setChatSize({ width: state.chatSize.width, height: state.chatSize.height })
       }
@@ -1499,7 +1501,8 @@ export default function App() {
     const edge = petDock ? dockEdge({ left: x, top: y, width: PET_WIDTH, height: PET_WIDTH }, workArea) : null
     if (edge !== null) {
       setDocked({ id: assistantId, edge })
-      void window.petApi.saveSettings({ dockedAt: edge })
+      setDockPoint(null)
+      void window.petApi.saveSettings({ dockedAt: edge, dockPoint: null })
       return
     }
     const next = { ...positionsRef.current, [assistantId]: { x, y } }
@@ -2292,6 +2295,17 @@ export default function App() {
     armIdleDeadline()
   }
 
+  /** 停靠小圆沿边拖动：复用舞台拖拽的鼠标保持与 15 秒兜底放行通道。 */
+  const beginDockedDrag = useCallback((cleanup: () => void) => {
+    interactiveRef.current = true
+    dragCleanupRef.current = cleanup
+    window.petApi.mouseState(true, true)
+  }, [])
+  const endDockedDrag = useCallback(() => {
+    dragCleanupRef.current = null
+    interactiveRef.current = false
+    window.petApi.mouseState(false)
+  }, [])
   const onDragStart = useCallback((event: React.MouseEvent, behavior: PetBehavior) => {
     if (event.button !== 0 || exitingRef.current) return
     event.preventDefault()
@@ -2786,7 +2800,7 @@ export default function App() {
   presentingIdRef.current = presentingId
   // 若之前收起成边缘停靠小圆，开始演讲时自动展开，保证右下角助理形象可见。
   useEffect(() => {
-    if (presentingId && docked !== null) setDocked(null)
+    if (presentingId && docked !== null) { setDocked(null); setDockPoint(null) }
   }, [presentingId, docked])
 
   if (!stageVisible) return null
@@ -3120,7 +3134,8 @@ export default function App() {
                     setPetDock(next)
                     if (!next && docked !== null) {
                       setDocked(null)
-                      void window.petApi.saveSettings({ dockedAt: null })
+                      setDockPoint(null)
+                      void window.petApi.saveSettings({ dockedAt: null, dockPoint: null })
                     }
                     void window.petApi.saveSettings({ petDock: next })
                       .then(result => { if (!result.ok) { setPetDock(previous); showToast('停靠设置未保存') } })
@@ -3439,11 +3454,11 @@ export default function App() {
       {/* 收起后的替身：屏幕边上一个 48×48 的小圆。位置由"边 + 原位"算出来，不另存坐标。 */}
       {docked !== null && (() => {
         const home = positions[docked.id] ?? { x: 0, y: 0 }
-        const at = dockPosition(
-          docked.edge,
-          { left: home.x, top: home.y, width: PET_WIDTH, height: PET_WIDTH },
-          { left: 0, top: 0, width: innerWidth, height: innerHeight },
-        )
+        const workArea = { left: 0, top: 0, width: innerWidth, height: innerHeight }
+        // 拖过就记住具体位置（仍夹在边上/屏内）；没拖过按"边 + 原位"算。
+        const at = dockPoint !== null && dockPoint.edge === docked.edge
+          ? dockDragPosition(docked.edge, dockPoint, workArea)
+          : dockPosition(docked.edge, { left: home.x, top: home.y, width: PET_WIDTH, height: PET_WIDTH }, workArea)
         const member = cast.find(item => item.assistantId === docked.id)
         const tone = dockStatusTone({
           error: Boolean(mirror.error || speech.error),
@@ -3454,14 +3469,23 @@ export default function App() {
           <DockedPet
             left={at.left}
             top={at.top}
+            edge={docked.edge}
             tone={tone}
             // 与舞台同一个形象来源（characters 里那套皮肤）；成员还没到就按默认形象，
             // 反正停靠态要的是"还是那只宠物"，不是精确到某个自定义皮肤。
             skin={characters[docked.id]?.skin ?? 'panda'}
+            onMove={(left, top) => {
+              const point = { edge: docked.edge, left, top }
+              setDockPoint(point)
+              void window.petApi.saveSettings({ dockPoint: point })
+            }}
+            onDragStart={beginDockedDrag}
+            onDragEnd={endDockedDrag}
             onRestore={() => {
               // 恢复：只清停靠标记，位置照旧来自 positions —— 于是回到用户拖出来之前那一格。
               setDocked(null)
-              void window.petApi.saveSettings({ dockedAt: null })
+              setDockPoint(null)
+              void window.petApi.saveSettings({ dockedAt: null, dockPoint: null })
             }}
             onContextMenu={event => {
               event.preventDefault()

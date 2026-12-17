@@ -171,6 +171,8 @@ export interface PetSettings {
    * 同一份事实记两处，屏幕一变就打架。原位置仍在 `positions` 里，取消停靠据此回到原处。
    */
   dockedAt?: 'left' | 'right' | 'top' | 'bottom' | null
+  /** 停靠小圆沿边拖动后的具体位置；null/缺省 = 由边 + 原位算（dockPosition）。 */
+  dockPoint?: { edge: 'left' | 'right' | 'top' | 'bottom'; left: number; top: number } | null
 }
 
 const DEFAULTS: PetSettings = {
@@ -190,6 +192,7 @@ const DEFAULTS: PetSettings = {
   petOpacity: 1,
   petDock: true,
   dockedAt: null,
+  dockPoint: null,
 }
 
 let cache: PetSettings | null = null
@@ -331,6 +334,16 @@ function normalize(raw: Partial<PetSettings>): PetSettings {
   // 非法边名一律当没停靠：宁可恢复到原位，也别把角色放到算不出来的地方。
   if (merged.dockedAt !== 'left' && merged.dockedAt !== 'right' && merged.dockedAt !== 'top' && merged.dockedAt !== 'bottom') {
     merged.dockedAt = null
+  }
+  const rawDockPoint = merged.dockPoint as { edge?: unknown; left?: unknown; top?: unknown } | null | undefined
+  if (merged.dockedAt === null || !rawDockPoint || typeof rawDockPoint !== 'object'
+    || (rawDockPoint.edge !== 'left' && rawDockPoint.edge !== 'right' && rawDockPoint.edge !== 'top' && rawDockPoint.edge !== 'bottom')
+    || rawDockPoint.edge !== merged.dockedAt
+    || typeof rawDockPoint.left !== 'number' || !Number.isFinite(rawDockPoint.left)
+    || typeof rawDockPoint.top !== 'number' || !Number.isFinite(rawDockPoint.top)) {
+    merged.dockPoint = null
+  } else {
+    merged.dockPoint = { edge: rawDockPoint.edge, left: Math.round(rawDockPoint.left), top: Math.round(rawDockPoint.top) }
   }
   const chatSize = merged.chatSize
   if (!chatSize || !Number.isFinite(chatSize.width) || !Number.isFinite(chatSize.height)) {

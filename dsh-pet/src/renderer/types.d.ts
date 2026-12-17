@@ -155,6 +155,8 @@ export interface PetState {
   petDock?: boolean
   /** 上次停靠在哪个边；null = 没停靠。 */
   dockedAt?: 'left' | 'right' | 'top' | 'bottom' | null
+  /** 停靠小圆沿边拖动后的具体位置。 */
+  dockPoint?: { edge: 'left' | 'right' | 'top' | 'bottom'; left: number; top: number } | null
 }
 
 export interface PetSettingsPatch {
@@ -203,6 +205,8 @@ export interface PetSettingsPatch {
   petOpacity?: 0.6 | 0.8 | 1
   petDock?: boolean
   dockedAt?: 'left' | 'right' | 'top' | 'bottom' | null
+  /** 停靠小圆沿边拖动后的具体位置。 */
+  dockPoint?: { edge: 'left' | 'right' | 'top' | 'bottom'; left: number; top: number } | null
 }
 
 /**

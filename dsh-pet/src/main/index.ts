@@ -5697,12 +5697,13 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
       petOpacity: settings.petOpacity,
       petDock: settings.petDock !== false,
       dockedAt: settings.dockedAt ?? null,
+      dockPoint: settings.dockPoint ?? null,
     }
   })
 
   ipcMain.handle(
     'save-settings',
-    (event, patch: { bounds?: { x: number; y: number }; positions?: Record<string, { x: number; y: number }>; voiceConversation?: boolean; continuousVoice?: boolean; readReplies?: boolean; meetingDocumentAutoApprove?: boolean; meetingIntegrityBypass?: boolean; meetingEgressAutoApprove?: boolean; skipLocalConfirm?: boolean; docRootsOpen?: boolean; meetingFastTranscribe?: boolean; memberHandover?: boolean; meetingSpeakerCounts?: { mic: number; loopback: number }; idleSleepMinutes?: number; sleepMinutes?: number; chatDock?: 'top' | 'auto'; chatSize?: { width: number; height: number }; stepDownMembers?: string[]; characters?: Record<string, { skin?: string }>; agentVoiceDesign?: string; agentVoiceId?: string; agentVoiceSample?: string; agentVoiceSampleMime?: string; agentVoiceStyle?: string; docSpeechMode?: 'source' | 'ai'; docInterruptHotkey?: string; docRestHotkey?: string; docResumeHotkey?: string; petScale?: number; petOpacity?: number; petDock?: boolean; dockedAt?: 'left' | 'right' | 'top' | 'bottom' | null; loopActions?: Record<string, { working?: string | null; resting?: string | null }> }) => {
+    (event, patch: { bounds?: { x: number; y: number }; positions?: Record<string, { x: number; y: number }>; voiceConversation?: boolean; continuousVoice?: boolean; readReplies?: boolean; meetingDocumentAutoApprove?: boolean; meetingIntegrityBypass?: boolean; meetingEgressAutoApprove?: boolean; skipLocalConfirm?: boolean; docRootsOpen?: boolean; meetingFastTranscribe?: boolean; memberHandover?: boolean; meetingSpeakerCounts?: { mic: number; loopback: number }; idleSleepMinutes?: number; sleepMinutes?: number; chatDock?: 'top' | 'auto'; chatSize?: { width: number; height: number }; stepDownMembers?: string[]; characters?: Record<string, { skin?: string }>; agentVoiceDesign?: string; agentVoiceId?: string; agentVoiceSample?: string; agentVoiceSampleMime?: string; agentVoiceStyle?: string; docSpeechMode?: 'source' | 'ai'; docInterruptHotkey?: string; docRestHotkey?: string; docResumeHotkey?: string; petScale?: number; petOpacity?: number; petDock?: boolean; dockedAt?: 'left' | 'right' | 'top' | 'bottom' | null; dockPoint?: { edge: string; left: number; top: number } | null; loopActions?: Record<string, { working?: string | null; resting?: string | null }> }) => {
       if (!patch || typeof patch !== 'object') return { ok: false }
       if ('stepDownMembers' in patch && (!stageSender(event) || !Array.isArray(patch.stepDownMembers) || patch.stepDownMembers.some(id => typeof id !== 'string'))) return { ok: false }
       for (const flag of ['meetingDocumentAutoApprove', 'meetingIntegrityBypass', 'meetingEgressAutoApprove', 'skipLocalConfirm', 'docRootsOpen', 'meetingFastTranscribe'] as const) {
@@ -5731,6 +5732,19 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
        * skin 合法性交给 settings.normalize 判（内置三项 + 已登记自定义皮肤），这里不重复白名单。
        */
       // 循环动作编排：与已存的按形象合并，只改传进来的那个形象；值只认动作名或 null。
+      // 停靠小圆沿边拖动的新位置：只认合法边名 + 有限坐标；null 表示回到"边 + 原位"的算法位置。
+      let dockPointPatch: { edge: 'left' | 'right' | 'top' | 'bottom'; left: number; top: number } | null | undefined
+      if ('dockPoint' in patch) {
+        const dp = patch.dockPoint
+        if (dp === null) dockPointPatch = null
+        else if (dp && typeof dp === 'object'
+          && (dp.edge === 'left' || dp.edge === 'right' || dp.edge === 'top' || dp.edge === 'bottom')
+          && typeof dp.left === 'number' && Number.isFinite(dp.left)
+          && typeof dp.top === 'number' && Number.isFinite(dp.top)) {
+          dockPointPatch = { edge: dp.edge, left: Math.round(dp.left), top: Math.round(dp.top) }
+        } else return { ok: false }
+      }
+      if (patch.dockedAt === null) dockPointPatch = null
       let loopActionsPatch: Record<string, { working?: string | null; resting?: string | null }> | null = null
       if (patch.loopActions !== undefined) {
         if (!stageSender(event) || !patch.loopActions || typeof patch.loopActions !== 'object' || Array.isArray(patch.loopActions)) return { ok: false }
@@ -5817,6 +5831,7 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
           ? { dockedAt: patch.dockedAt }
           : {}),
         ...(Array.isArray(patch.stepDownMembers) ? { stepDownMembers: patch.stepDownMembers } : {}),
+        ...(dockPointPatch !== undefined ? { dockPoint: dockPointPatch } : {}),
         ...(loopActionsPatch ? { loopActions: loopActionsPatch } : {}),
         /*
          * 形象覆盖：只接受舞台窗口发来的、形状是 { [assistantId]: { skin } } 的对象。

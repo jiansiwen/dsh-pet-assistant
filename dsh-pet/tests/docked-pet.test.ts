@@ -1,5 +1,5 @@
 /**
- * 停靠态渲染体的形状。
+ * 停靠态渲染体的形状与拖动交互。
  *
  * 为什么这条必须有测试：用户真机报障的原话是"我的宠物形象去哪了"——旧版本只画了一个
  * 48×48 的圆加中间一个状态点，**认不出是宠物**。这类问题在纯逻辑测试里完全看不见
@@ -81,12 +81,20 @@ interface DockedPetProps {
   top: number
   tone: string
   skin: string
+  edge?: 'left' | 'right' | 'top' | 'bottom'
   onRestore(): void
   onContextMenu(event: unknown): void
+  onMove?(left: number, top: number): void
+  onDragStart?(cleanup: () => void): void
+  onDragEnd?(): void
 }
 
 function mount(props: Partial<DockedPetProps> = {}) {
   let restored = 0
+  const moves: Array<{ left: number; top: number }> = []
+  let dragStarted = 0
+  let dragEnded = 0
+  let dragCleanup: (() => void) | null = null
   /** 组件挂载后的清理函数（useLayoutEffect 的返回值），用来验"卸载时注销命中盒"。 */
   const cleanups: Array<() => void> = []
   const hooks = {
@@ -106,18 +114,26 @@ function mount(props: Partial<DockedPetProps> = {}) {
     left: 8, top: 300, tone: 'idle', skin: 'panda',
     onRestore: () => { restored += 1 },
     onContextMenu: () => undefined,
+    onMove: (left, top) => { moves.push({ left, top }) },
+    onDragStart: (cleanup) => { dragStarted += 1; dragCleanup = cleanup },
+    onDragEnd: () => { dragEnded += 1 },
     ...props,
   }
   // 组件里会量一次 DOM 并注册命中盒：给一个最小环境，量出来就是它自己声明的矩形。
   const boxes = new Map<string, { x1: number; y1: number; x2: number; y2: number }>()
   ;(globalThis as unknown as { __hitboxes: typeof boxes }).__hitboxes = boxes
-  const listeners = new Set<() => void>()
+  const handlers = new Map<string, Set<(event: unknown) => void>>()
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: {
-      addEventListener: (_name: string, handler: () => void) => listeners.add(handler),
-      removeEventListener: (_name: string, handler: () => void) => listeners.delete(handler),
+      innerWidth: 1920, innerHeight: 1030,
+      addEventListener: (name: string, handler: (event: unknown) => void) => {
+        const set = handlers.get(name) ?? new Set()
+        set.add(handler)
+        handlers.set(name, set)
+      },
+      removeEventListener: (name: string, handler: (event: unknown) => void) => { handlers.get(name)?.delete(handler) },
     },
   })
   const tree = module.exports.default(full)
@@ -126,9 +142,16 @@ function mount(props: Partial<DockedPetProps> = {}) {
     nodes,
     tree,
     boxes,
-    listeners,
+    listeners: handlers,
     unmount() { cleanups.forEach(cleanup => cleanup()); if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow) },
     get restored() { return restored },
+    get moves() { return moves },
+    get dragStarted() { return dragStarted },
+    get dragEnded() { return dragEnded },
+    get dragCleanup() { return dragCleanup },
+    fire(name: string, event: unknown) {
+      for (const handler of [...(handlers.get(name) ?? [])]) handler(event)
+    },
     button: () => {
       const found = nodes.find(node => node.type === 'button')
       assert.ok(found, '停靠态必须是一个按钮（否则键盘与读屏都用不了）')
@@ -174,36 +197,53 @@ test('读屏与悬浮提示仍然是"已收起 · 状态；单击展开"', () =>
   assert.match(String(view.button().props.className), /is-breathing/)
 })
 
-test('单击恢复：鼠标位移 ≤4px 触发，>4px 不触发', () => {
+test('单击恢复：鼠标轻微手抖（≤12px）仍算单击，不触发移动', () => {
   const view = mount()
   const down = view.button().props.onPointerDown as (event: unknown) => void
-  const up = view.button().props.onPointerUp as (event: unknown) => void
-  down({ clientX: 100, clientY: 100, pointerType: 'mouse' })
-  up({ clientX: 102, clientY: 101 })
-  assert.equal(view.restored, 1, '手抖 2px 也必须算点击：点不动等于功能坏了')
+  down({ button: 0, pointerId: 1, clientX: 100, clientY: 100, pointerType: 'mouse', currentTarget: { setPointerCapture() {}, releasePointerCapture() {} }, preventDefault() {} })
+  view.fire('pointermove', { pointerId: 1, clientX: 106, clientY: 104 })
+  view.fire('pointerup', { pointerId: 1, clientX: 107, clientY: 105 })
+  assert.equal(view.restored, 1, '手抖几像素也必须算点击：之前 4px 阈值会把点一下误判成拖动')
+  assert.equal(view.moves.length, 0)
 })
 
-test('单击恢复：鼠标拖开 20px 不触发（避免误恢复）', () => {
+test('沿边拖动：位移 >4px 不恢复，按边回报新位置（左边只动上下）', () => {
+  const view = mount({ left: 8, top: 300, edge: 'left' })
+  const down = view.button().props.onPointerDown as (event: unknown) => void
+  down({ button: 0, pointerId: 1, clientX: 100, clientY: 300, pointerType: 'mouse', currentTarget: { setPointerCapture() {}, releasePointerCapture() {} }, preventDefault() {} })
+  assert.equal(view.dragStarted, 1, '拖动走与舞台一致的鼠标保持通道')
+  view.fire('pointermove', { pointerId: 1, clientX: 400, clientY: 420 })
+  view.fire('pointerup', { pointerId: 1, clientX: 400, clientY: 420 })
+  assert.equal(view.restored, 0, '拖开不该被当成单击恢复')
+  assert.deepEqual(view.moves, [{ left: 8, top: 420 }], '贴左边：横向钉死，只按纵向移动')
+  assert.equal(view.dragEnded, 1)
+})
+
+test('上边停靠：拖动只改左右，纵向钉死在顶边', () => {
+  const view = mount({ left: 900, top: 8, edge: 'top' })
+  const down = view.button().props.onPointerDown as (event: unknown) => void
+  down({ button: 0, pointerId: 1, clientX: 920, clientY: 20, pointerType: 'mouse', currentTarget: { setPointerCapture() {}, releasePointerCapture() {} }, preventDefault() {} })
+  view.fire('pointermove', { pointerId: 1, clientX: 700, clientY: 400 })
+  view.fire('pointerup', { pointerId: 1, clientX: 700, clientY: 400 })
+  assert.deepEqual(view.moves, [{ left: 680, top: 8 }])
+})
+
+test('触摸指针放宽到 16px：手指点 12px 漂移仍然恢复', () => {
   const view = mount()
   const down = view.button().props.onPointerDown as (event: unknown) => void
-  const up = view.button().props.onPointerUp as (event: unknown) => void
-  down({ clientX: 100, clientY: 100, pointerType: 'mouse' })
-  up({ clientX: 120, clientY: 100 })
+  down({ button: 0, pointerId: 1, clientX: 100, clientY: 100, pointerType: 'touch', currentTarget: { setPointerCapture() {}, releasePointerCapture() {} }, preventDefault() {} })
+  view.fire('pointerup', { pointerId: 1, clientX: 112, clientY: 100 })
+  assert.equal(view.restored, 1, '手指落点漂移是常态，阈值太小会"点了没反应"')
+})
+
+test('没有按下松手、或窗口失焦：不恢复也不提交位置', () => {
+  const view = mount()
+  view.fire('pointerup', { pointerId: 1, clientX: 100, clientY: 100 })
   assert.equal(view.restored, 0)
-})
-
-test('触摸指针放宽到 10px：手指点 8px 漂移仍然恢复', () => {
-  const view = mount()
   const down = view.button().props.onPointerDown as (event: unknown) => void
-  const up = view.button().props.onPointerUp as (event: unknown) => void
-  down({ clientX: 100, clientY: 100, pointerType: 'touch' })
-  up({ clientX: 108, clientY: 100 })
-  assert.equal(view.restored, 1, '手指落点漂移 5–10px 是常态，用 4px 会"点了没反应"')
-})
-
-test('没有按下就抬起时不恢复（例如从别处拖进来松手）', () => {
-  const view = mount()
-  const up = view.button().props.onPointerUp as (event: unknown) => void
-  up({ clientX: 100, clientY: 100 })
-  assert.equal(view.restored, 0)
+  down({ button: 0, pointerId: 1, clientX: 100, clientY: 100, pointerType: 'mouse', currentTarget: { setPointerCapture() {}, releasePointerCapture() {} }, preventDefault() {} })
+  view.fire('pointermove', { pointerId: 1, clientX: 300, clientY: 100 })
+  view.fire('blur', {})
+  assert.equal(view.moves.length, 0, '拖拽中途失焦按取消处理，不写位置')
+  assert.equal(view.dragEnded, 1)
 })
