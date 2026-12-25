@@ -5,6 +5,7 @@ import { documentSessionScope } from './member-runtime.ts'
 import { MEMBER_CAPABILITIES, MEMBER_PERMISSION_MODES, MEMBER_REPORT_MODES, MEMBER_SPEECH_BY, type MemberDraft, type MemberProfile, type MemberSnapshot, type PlatformAuth } from './member-contract.ts'
 import type { MemberMemory } from './member-memory.ts'
 import { MEMORY_KINDS, type MemoryStore } from './memory.ts'
+import type { QuickNotesStore } from './quick-notes.ts'
 import { reminderScheduleSchema, type CompanionHttpResult, type ReminderSchedule } from './companion-contract.ts'
 import type { MemberScheduleRecord } from './team-domain.ts'
 
@@ -92,6 +93,13 @@ const ownerMemoryDraft = z.object({
   visibility: z.enum(['private']).optional(),
 }).strict()
 const ownerMemoryDelete = z.object({ reason: z.string().trim().max(200).optional() }).strict()
+/** 随手记保存：可选 id（带则修改）；标题/正文/标签都可省略（修改时省略=不改原值）。 */
+const noteSaveSchema = z.object({
+  id: z.string().trim().min(1).max(100).optional(),
+  title: z.string().max(2000).optional(),
+  body: z.string().max(40_000).optional(),
+  tags: z.array(z.string().max(200)).max(50).optional(),
+}).strict()
 
 export class MemberManagement {
   private readonly options: {
@@ -172,6 +180,8 @@ export class MemberManagement {
     }
     /** 子助理密钥存储（AI 智能体接入）：apiKey 在桥上换 secretId 后即销毁；删除成员时尽力清理密钥条目。 */
     secrets?: { save(input: { id?: string; apiKey: string }): { id: string }; remove?(id: string): void }
+    /** 随手记（用户自己的本机加密记事本）：面板列表/保存/删除都走本人桌面路由。 */
+    notes?: QuickNotesStore
   }
   constructor(options: MemberManagement['options']) { this.options = options }
   snapshot(): MemberSnapshot {
@@ -286,6 +296,35 @@ export class MemberManagement {
   async request(method: string, pathname: string, raw: unknown): Promise<CompanionHttpResult> {
     const { directory, memories } = this.options
     try {
+      /*
+       * 随手记：用户自己的本机加密记事本。列表回全文（面板本地搜索/按标签筛）；
+       * 面板写入只走本人桌面路由（owner 凭据），另一条写入路是 AI 工具。
+       */
+      if (pathname === '/companion/v1/notes' || pathname.startsWith('/companion/v1/notes/')) {
+        const notes = this.options.notes
+        if (!notes) return { status: 503, body: { code: 'NOTES_UNAVAILABLE', message: '随手记还没有启用' } }
+        try {
+          if (method === 'GET' && pathname === '/companion/v1/notes') {
+            return { status: 200, body: { ok: true, notes: notes.list() } }
+          }
+          if (method === 'POST' && pathname === '/companion/v1/notes') {
+            const input = noteSaveSchema.parse(raw ?? {})
+            const saved = notes.save(input)
+            return { status: 200, body: { ok: true, note: saved.note, notes: notes.list() } }
+          }
+          const del = /^\/companion\/v1\/notes\/([A-Za-z0-9_-]+)\/delete$/u.exec(pathname)
+          if (method === 'POST' && del) {
+            notes.remove(del[1]!)
+            return { status: 200, body: { ok: true, notes: notes.list() } }
+          }
+          return { status: 404, body: { code: 'NOT_FOUND', message: '随手记接口不存在' } }
+        } catch (error) {
+          if (error instanceof z.ZodError) {
+            return { status: 422, body: { code: 'INVALID_INPUT', message: '随手记字段无效：请检查标题、正文和标签的格式' } }
+          }
+          return { status: 422, body: { code: 'INVALID_INPUT', message: error instanceof Error ? error.message : '随手记操作未完成' } }
+        }
+      }
       if (method === 'GET' && pathname === '/companion/v1/members') return { status: 200, body: this.snapshot() }
       const newSession = /^\/companion\/v1\/members\/([A-Za-z0-9_-]+)\/new-session$/.exec(pathname)
       if (method === 'POST' && newSession) {

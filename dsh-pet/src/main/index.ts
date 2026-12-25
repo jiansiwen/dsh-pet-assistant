@@ -19,6 +19,7 @@ import { registerReportWorkbench, type ReportWorkbenchHandle } from './report-wo
 import { registerCompanionTasks, type CompanionTasksHandle } from './companion-task-window.ts'
 import { registerAssistantSettings } from './assistant-settings.ts'
 import { registerAssistantMail } from './assistant-mail.ts'
+import { registerNotesManagement } from './notes-management.ts'
 import { FastReplyService, type FastReplyInput } from './fast-reply.ts'
 import { registerMemberManagement } from './member-management.ts'
 import { MemberEditorWindow } from './member-editor-window.ts'
@@ -37,6 +38,7 @@ import { RendererPlayback, createSwitchingTransport, type RendererReceipt } from
 import { TtsCache, voiceFingerprint } from './tts-cache.ts'
 import { DOC_CONTINUE_ACKS, DOC_RESUME_ACKS, DOC_STOP_ACKS, DOC_THINKING_ACKS, WAKE_GREETINGS, fixedPhrases, pickPhrase } from './greetings.ts'
 import { CompanionHost } from './companion-host.ts'
+import { sessionEndAction } from './session-end.ts'
 import { createDocFileSystem } from './doc-fs.ts'
 import { chooseDocVia, createPlaybackTap } from './doc-presenter.ts'
 import { createDocViewController, type DocViewController, type DocViewHostEvent } from './doc-view-window.ts'
@@ -257,6 +259,9 @@ function openSettings(page: SettingsPage): void {
   managementOpen = true
   dismissAfter = Date.now()
   setPointerWatch(true)
+  // 工作台/设置要渲染界面：若此前角色被隐藏，先经 stageVisible 通道恢复，
+  // 否则只 show() 窗口不同步渲染层，会留下一个可见却什么都不渲染的空白窗。
+  host?.setStageVisible(true)
   win.show()
   win.focus()
   sendToRenderer('settings-open', page)
@@ -584,6 +589,7 @@ function reportPetState(): void {
 
 function applyStageVisible(visible: boolean): void {
   petStageVisible = visible
+  console.log(`[dsh-pet] stage-visible ${visible}`)
   reportPetState()
   sendToRenderer('stage-visible', visible)
   if (!win || win.isDestroyed()) return
@@ -6126,6 +6132,12 @@ const voiceApiCall = (fn: () => VoiceApiState): VoiceApiResult => {
     pagePath: path.join(here, '../renderer/index.html'),
     request: (method, pathname, body) => bridge.companionRequest(method, pathname, body, 'owner'),
   })
+  // 随手记（用户自己的本机记事本）：数据在插件侧加密保存，这里只做舞台来源校验与 owner 转发。
+  registerNotesManagement({
+    getStageWindow: () => win,
+    pagePath: path.join(here, '../renderer/index.html'),
+    request: (method, pathname, body) => bridge.companionRequest(method, pathname, body, 'owner'),
+  })
   registerAssistantMail({
     getStageWindow: () => win,
     pagePath: path.join(here, '../renderer/index.html'),
@@ -6863,10 +6875,13 @@ if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (win) {
-      if (win.isMinimized()) win.restore()
-      win.show()
-    }
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    // 走 stageVisible 通道同步渲染层；只 win.show() 的话，隐藏过的角色会显示成空白窗口。
+    if (host) {
+      host.setStageVisible(true)
+      if (win.isVisible()) win.focus()
+    } else win.show()
   })
 
   void app.whenReady().then(() => {
@@ -7017,11 +7032,15 @@ if (!gotLock) {
       },
       onSessionEnded: () => {
         approvals.clear()
+        const settings = loadSettings()
+        const action = sessionEndAction({ trayResident: settings.trayResident === true, dockedAt: settings.dockedAt })
+        console.log(`[dsh-pet] session-ended action=${action}`)
         // 托盘常驻是用户明确启用的一项：启用了，会话结束就只收起角色，壳、唤醒监听、
         // 以及用户自己起的那个运行时都原样留着（下次召唤还能接回来）。
+        // 但靠边停靠成小球时不要再整窗隐藏：小球本身就是收起后的形态，藏掉它等于把用户摆好的宠物弄丢。
         // 没启用就沿用旧单宠行为 —— 播退场动画然后整个退出。
-        if (loadSettings().trayResident) host?.setStageVisible(false)
-        else requestPetExit()
+        if (action === 'exit') requestPetExit()
+        else if (action === 'hide') host?.setStageVisible(false)
       },
       // 事件逐条转发：界面是团队状态的投影，不是自己猜出来的。
       onEvent: event => {

@@ -20,7 +20,7 @@
  * 以为事情做完了（或者反过来，以为系统坏了）。
  */
 
-export type TabId = 'todo' | 'mail' | 'wecom' | 'report' | 'meeting' | 'team' | 'skills' | 'pet' | 'settings'
+export type TabId = 'todo' | 'notes' | 'mail' | 'wecom' | 'report' | 'meeting' | 'team' | 'skills' | 'pet' | 'settings'
 export type WorkbenchSection = 'workbench' | 'settings'
 
 /** 列表类 tab：有表头、有行、有空态/读不到两种空。 */
@@ -42,6 +42,7 @@ export interface TabDefinition {
 
 export const TABS: readonly TabDefinition[] = [
   { id: 'todo', label: '待办提醒', section: 'workbench', description: '查看优先级、到期时间和催办提醒。' },
+  { id: 'notes', label: '随手记', section: 'workbench', description: '你自己的本机记事本：记网站、账号、流程和随手小事，可按关键词与标签查找。' },
   { id: 'report', label: '日报周报', section: 'workbench', description: '查看草稿与已发布的工作记录。' },
   { id: 'meeting', label: '会议助手', section: 'workbench', description: '查看今天的会议、历史录音和纪要。' },
   { id: 'team', label: '助理团', section: 'settings', description: '查看成员、角色与使用额度。' },

@@ -23,6 +23,8 @@ const EXPECTED_COMMANDS = [
   'assistant-meeting-list',
   'assistant-meeting-set',
   'assistant-meeting-today',
+  'assistant-note-set',
+  'assistant-notes',
   'assistant-off',
   'assistant-on',
   'assistant-pet-config',

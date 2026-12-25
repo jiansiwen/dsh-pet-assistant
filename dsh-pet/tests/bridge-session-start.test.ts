@@ -38,7 +38,7 @@ function snapshot(bindingId: string, bound: boolean): SessionSnapshot {
 }
 
 async function fakeBridge(startReply: { status: number; body: Record<string, unknown> }) {
-  const state = { session: snapshot('未绑定-1', false), queue: [] as Array<Record<string, unknown>>, starts: 0, tokens: [] as string[] }
+  const state = { session: snapshot('未绑定-1', false), queue: [] as Array<Record<string, unknown>>, starts: 0, tokens: [] as string[], resetBatch: false }
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     const json = (status: number, body: unknown) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
@@ -52,8 +52,17 @@ async function fakeBridge(startReply: { status: number; body: Record<string, unk
     }
     if (url.pathname === '/events') {
       const events = state.queue.splice(0)
-      if (events.length) return json(200, { epoch: 'e1', events })
-      setTimeout(() => json(200, { epoch: 'e1', events: state.queue.splice(0) }), 40)
+      if (events.length) {
+        const reset = state.resetBatch
+        state.resetBatch = false
+        return json(200, { epoch: 'e1', ...(reset ? { reset: true } : {}), events })
+      }
+      setTimeout(() => {
+        const late = state.queue.splice(0)
+        const reset = late.length > 0 && state.resetBatch
+        if (late.length > 0) state.resetBatch = false
+        json(200, { epoch: 'e1', ...(reset ? { reset: true } : {}), events: late })
+      }, 40)
       return
     }
     json(404, {})
@@ -131,5 +140,28 @@ test('会话结束后继续轮询：之后的换绑仍能到达，不需要重�
   bridge.queue.push({ seq: 3, type: 'session/update', payload: { ...bridge.session, reset: true } })
   await until(() => updates.at(-1)?.bindingId === '网页-2', '会话结束后停止了轮询，收不到新的召唤')
   assert.equal(client.connected, true)
+  client.dispose()
+})
+
+test('重连重放的旧 session-ended 不会再收起宠物；实时到达的 session-ended 仍会', async () => {
+  const bridge = await fakeBridge({ status: 200, body: { ok: true, outcome: 'created', owned: true } })
+  bridge.session = snapshot('网页-1', true)
+  // 模拟断线重连：事件环里留着历史 session-ended，整批重放并标 reset（since=0）。
+  bridge.resetBatch = true
+  bridge.queue.push(
+    { seq: 1, type: 'session-ended' },
+    { seq: 2, type: 'session/update', payload: { ...bridge.session, reset: true } },
+  )
+  const updates: SessionUpdate[] = []
+  const ended: string[] = []
+  const { client, connected } = connectClient(updates, ended)
+  await connected
+  await until(() => updates.at(-1)?.bindingId === '网页-1', '连接后没有拿到会话基线')
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(ended.length, 0, '重放批次里的旧结束不能当成刚发生，否则每次重连都会收起宠物')
+
+  // 实时到达的会话结束照常通知（收起角色/退场行为不变）。
+  bridge.queue.push({ seq: 3, type: 'session-ended' })
+  await until(() => ended.length === 1, '实时的 session-ended 没有送达')
   client.dispose()
 })

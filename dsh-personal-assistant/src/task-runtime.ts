@@ -808,6 +808,7 @@ export class CompanionTaskRuntime {
         || pathname.startsWith('/companion/v1/timeline') || pathname === '/companion/v1/memories/shared'
         || pathname === '/companion/v1/owner/memories' || pathname.startsWith('/companion/v1/owner/memories/')
         || pathname === '/companion/v1/member-schedules' || pathname.startsWith('/companion/v1/member-schedules/')
+        || pathname === '/companion/v1/notes' || pathname.startsWith('/companion/v1/notes/')
         || pathname.startsWith('/companion/v1/meetings/')) {
         if (subject !== 'owner') throw new CompanionError('FORBIDDEN', '技能与资料管理只接受本人在桌面的操作', 403)
         if (!this.accepting || !this.memberManagement) throw new CompanionError('DEVICE_OFFLINE', '成员管理服务尚未就绪', 503)

@@ -37,6 +37,11 @@ import {
   type AssistantStateView, type PetCharacterView, type PetConfigSnapshot,
 } from './pet-config.ts'
 import { ORIGIN_LABEL, STATUS_LABEL, parseSkills, type SkillsSnapshot } from './skills-view.ts'
+import { encodeNoteCommand, type NoteCommand } from '../note-commands.ts'
+import {
+  allNoteTags, filterNotes, formatNoteTime, noteDisplayTitle, parseNoteTags, parseNotes,
+  type NoteRow, type NotesSnapshot,
+} from './notes-view.ts'
 
 const PANEL_ID = 'personal-assistant'
 
@@ -77,7 +82,7 @@ const OVERVIEW_COMMANDS: Record<OverviewCommand, string> = {
   summary: '/assistant-today-summary',
 }
 
-type IconName = 'paw' | 'checklist' | 'calendar' | 'clock' | 'document' | 'team' | 'link' | 'mail' | 'settings'
+type IconName = 'paw' | 'checklist' | 'calendar' | 'clock' | 'document' | 'team' | 'link' | 'mail' | 'settings' | 'note'
 
 /** 16px 线性图标，`stroke-width 1.6`。全部内联，不引图标库。 */
 function Icon({ name }: { name: IconName }) {
@@ -104,6 +109,8 @@ function Icon({ name }: { name: IconName }) {
       return <svg {...common}><rect x="3.5" y="5.5" width="17" height="13" rx="2.5" /><path d="m4.5 7.5 7.5 5.5 7.5-5.5" /></svg>
     case 'settings':
       return <svg {...common}><circle cx="12" cy="12" r="3" /><path d="M12 3.5v2.2M12 18.3v2.2M4.9 7.9l1.9 1.1M17.2 15l1.9 1.1M4.9 16.1l1.9-1.1M17.2 9l1.9-1.1" /></svg>
+    case 'note':
+      return <svg {...common}><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M9 8.5h6M9 12h6M9 15.5h3.5" /></svg>
   }
 }
 
@@ -223,7 +230,7 @@ const NARROW_TABLE_CSS = narrowTableCss()
 
 const SECTION_LABEL: Record<WorkbenchSection, string> = { workbench: '工作台', settings: '设置' }
 const TAB_ICONS: Record<TabId, IconName> = {
-  todo: 'checklist', report: 'document', meeting: 'calendar', team: 'team', skills: 'checklist',
+  todo: 'checklist', notes: 'note', report: 'document', meeting: 'calendar', team: 'team', skills: 'checklist',
   pet: 'paw', mail: 'mail', wecom: 'link', settings: 'settings',
 }
 
@@ -771,6 +778,8 @@ function AssistantPanel({ ctx }: { ctx: ClientContext }) {
             passwordKeys={['secret']}
             readSnapshot={parseWecomSnapshot}
           />
+        ) : tab === 'notes' ? (
+          <NotesPanel ctx={ctx} connected={sessionId !== undefined} />
         ) : tab === 'skills' ? (
           <SkillsPanel ctx={ctx} connected={sessionId !== undefined} />
         ) : tab === 'pet' ? (
@@ -1335,6 +1344,161 @@ function MeetingEditBar({ edit, busy, onSubmit, onClose }: {
  * 写操作都走 `/assistant-skill-set`（owner=本人桌面可信路由）；每次写完强制回读，
  * 界面显示服务端真实状态。自动形成来源（auto-*）会标出来，自报来源提示"待查验"。
  */
+/**
+ * 工作台「随手记」tab：用户自己的本机记事本。
+ *
+ * 读 `/assistant-notes`；写 `/assistant-note-set <base64url JSON>` —— 正文可以是多行文字，
+ * 命令通道按空格分词会把它切碎，所以整条请求编码成一个不含空白的 token。
+ * 面板手写不调用任何模型；AI 侧的查询/记账走同一份数据。
+ */
+function NotesPanel({ ctx, connected }: { ctx: ClientContext; connected: boolean }) {
+  const [snap, setSnap] = useState<NotesSnapshot | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const [tag, setTag] = useState<string | null>(null)
+  const [editing, setEditing] = useState<{ id: string | null; title: string; tags: string; body: string } | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
+
+  const load = async (): Promise<void> => {
+    if (!connected) { setSnap(null); return }
+    setLoading(true)
+    try {
+      const result = await executeCommand(ctx, '/assistant-notes')
+      setSnap(parseNotes(result.ok ? result.text : ''))
+    } finally { setLoading(false) }
+  }
+  useEffect(() => { void load() /* eslint-disable-line react-hooks/exhaustive-deps */ }, [ctx, connected])
+
+  const send = async (key: string, command: NoteCommand, onSuccess?: () => void): Promise<void> => {
+    setBusy(key); setNotice(null); setConfirming(null)
+    try {
+      const result = await executeCommand(ctx, `/assistant-note-set ${encodeNoteCommand(command)}`)
+      setNotice({ ok: result.ok, text: result.text })
+      if (result.ok) { await load(); onSuccess?.() }
+    } finally { setBusy(null) }
+  }
+
+  const copy = async (note: NoteRow): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(note.body)
+      setNotice({ ok: true, text: `已复制「${noteDisplayTitle(note)}」的正文` })
+    } catch {
+      setNotice({ ok: false, text: '复制失败：当前环境没有给剪贴板权限' })
+    }
+  }
+
+  if (!connected) return <div style={tableWrap}><div style={tableEmpty}><span>未连接：先在左侧打开或新建一个会话</span></div></div>
+  if (snap === null) return <div style={tableWrap}><div style={tableEmpty}><span>{loading ? '读取中…' : '暂时读不到随手记'}</span></div></div>
+  if (snap.unavailable) return (
+    <div style={tableWrap}><div style={tableEmpty}>
+      <span>{snap.message ?? '暂时读不到随手记'}</span>
+      <button type="button" style={secondaryButton} disabled={loading} onClick={() => void load()}>刷新</button>
+    </div></div>
+  )
+
+  const tags = allNoteTags(snap.notes)
+  const visible = filterNotes(snap.notes, query, tag)
+  const startCreate = (): void => {
+    setConfirming(null)
+    if (editing !== null && editing.id === null) { setEditing(null); return }
+    setEditing({ id: null, title: '', tags: '', body: '' })
+  }
+  const startEdit = (note: NoteRow): void => {
+    setConfirming(null)
+    setEditing({ id: note.id, title: note.title, tags: note.tags.join(' '), body: note.body })
+  }
+  const submitEdit = (): void => {
+    if (editing === null) return
+    if (editing.title.trim() === '' && editing.body.trim() === '') {
+      setNotice({ ok: false, text: '标题或正文至少要填一个' })
+      return
+    }
+    void send(editing.id === null ? 'create' : `edit:${editing.id}`, {
+      action: 'save',
+      ...(editing.id === null ? {} : { id: editing.id }),
+      title: editing.title,
+      body: editing.body,
+      tags: parseNoteTags(editing.tags),
+    }, () => setEditing(null))
+  }
+
+  return (
+    <section aria-label="随手记">
+      <div className="pa-tools">
+        <h4>随手记 <span style={badge}>{snap.notes.length}</span></h4>
+        <span className="pa-sample-actions">
+          <button type="button" style={smallButton} disabled={loading || busy !== null} onClick={() => void load()}>刷新</button>
+          <button type="button" style={smallButton} disabled={busy !== null} onClick={startCreate}>{editing?.id === null ? '收起新建' : '新建'}</button>
+        </span>
+      </div>
+      <p style={{ ...tableHint, margin: '0 0 8px', color: TOKENS.muted }}>
+        只存在本机、加密保存的记事本。面板里手写的内容不经过大模型；对话里让助理记的，助理会自动起标题和标签，需要时也能帮你查。
+      </p>
+      <input type="search" className="pa-search" value={query} onChange={event => setQuery(event.target.value)}
+        placeholder="按标题、正文或标签搜索" aria-label="搜索随手记" style={{ width: '100%', marginBottom: 8 }} />
+      {tags.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+          <button type="button" style={tag === null ? { ...smallButton, borderColor: TOKENS.primary, color: TOKENS.primary } : smallButton}
+            onClick={() => setTag(null)}>全部</button>
+          {tags.map(item => (
+            <button key={item} type="button" style={tag === item ? { ...smallButton, borderColor: TOKENS.primary, color: TOKENS.primary } : smallButton}
+              onClick={() => setTag(tag === item ? null : item)}>{item}</button>
+          ))}
+        </div>
+      )}
+      {notice !== null && <p role="status" style={{ ...resultStyle, marginBottom: 8, color: notice.ok ? TOKENS.ok : TOKENS.bad }}>{notice.text}</p>}
+
+      {editing !== null && (
+        <div style={editBarStyle}>
+          <input style={{ ...editInputStyle, width: 160 }} placeholder="标题（可留空）" value={editing.title} maxLength={200} disabled={busy !== null}
+            onChange={event => setEditing({ ...editing, title: event.target.value })} />
+          <input style={{ ...editInputStyle, width: 160 }} placeholder="标签，空格或逗号分隔" value={editing.tags} disabled={busy !== null}
+            onChange={event => setEditing({ ...editing, tags: event.target.value })} />
+          <textarea style={{ ...editInputStyle, flex: 1, minWidth: 240, minHeight: 80 }} placeholder="正文：想记的内容都可以，多行也行" value={editing.body} disabled={busy !== null}
+            onChange={event => setEditing({ ...editing, body: event.target.value })} />
+          <button type="button" style={smallButton} disabled={busy !== null} onClick={submitEdit}>保存</button>
+          <button type="button" style={secondaryButton} onClick={() => setEditing(null)}>取消</button>
+        </div>
+      )}
+
+      <div className="pa-table-frame">
+        {visible.length === 0 ? (
+          <p className="pa-empty">{snap.notes.length === 0
+            ? '还没有随手记。点「新建」记一条，或者在对话里对助理说“帮我记一下…”。'
+            : '没有匹配的随手记，换个关键词或清掉筛选再试。'}</p>
+        ) : (
+          <table className="pa-table" aria-label="随手记列表">
+            <thead><tr><th scope="col">条目</th><th scope="col">标签</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+            <tbody>{visible.map(note => (
+              <tr key={note.id}>
+                <th scope="row">
+                  <strong>{noteDisplayTitle(note)}</strong>
+                  <p style={{ ...tableHint, color: TOKENS.muted, margin: '3px 0 0', fontWeight: 400, whiteSpace: 'pre-wrap' }}>
+                    {note.body.length > 160 ? `${note.body.slice(0, 160)}…` : (note.body || '（无正文）')}
+                  </p>
+                </th>
+                <td>{note.tags.length > 0 ? note.tags.join('、') : '—'}</td>
+                <td>{formatNoteTime(note.updatedAt)}</td>
+                <td><div className="pa-sample-actions">
+                  <button type="button" style={smallButton} disabled={busy !== null} onClick={() => void copy(note)}>复制</button>
+                  <button type="button" style={smallButton} disabled={busy !== null} onClick={() => startEdit(note)}>编辑</button>
+                  <button type="button" style={smallButton} disabled={busy !== null}
+                    onClick={() => {
+                      if (confirming === note.id) void send(`delete:${note.id}`, { action: 'delete', id: note.id })
+                      else { setConfirming(note.id); setNotice(null) }
+                    }}>{confirming === note.id ? '确认删除' : '删除'}</button>
+                </div></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+      </div>
+    </section>
+  )
+}
+
 function SkillsPanel({ ctx, connected }: { ctx: ClientContext; connected: boolean }) {
   const [snap, setSnap] = useState<SkillsSnapshot | null>(null)
   const [loading, setLoading] = useState(false)

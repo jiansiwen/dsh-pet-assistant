@@ -16,6 +16,7 @@ const CAPABILITY_HINTS: Record<MemberCapability, string> = {
   document: '打开已授权文档，逐段讲解与追问',
   activity: '读取已授权的活动与日报',
   reminders: '创建提醒和待办',
+  notes: '查、记、改、删你自己的随手记（本机加密记事本）；删除前仍要你确认',
   computer: '看屏幕、点按钮、填表单；每一次真实动作都要你在桌面批准，不会静默执行',
   platform: '对接外部智能助理平台：查询信息、上传知识库等（连接参数在配置里，代码不绑定公司）',
 }

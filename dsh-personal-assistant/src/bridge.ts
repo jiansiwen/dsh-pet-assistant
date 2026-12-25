@@ -2079,8 +2079,10 @@ export class SessionBridge {
     }
     if (request.method === 'GET' && url.pathname === '/events') {
       const since = Number.parseInt(url.searchParams.get('since') ?? '0', 10) || 0
-      const reset = since < (this.events[0]?.seq ?? 1) - 1 || since > this.seq
       const ready = this.events.filter((event) => event.seq > since)
+      // since=0 且有留存事件 = 从环头整批重放（首次连接/重连），同样要标 reset：
+      // 客户端据此区分历史重放与实时事件（旧 session-ended 不能当成刚发生的会话结束）。
+      const reset = (since === 0 && ready.length > 0) || since < (this.events[0]?.seq ?? 1) - 1 || since > this.seq
       if (ready.length > 0 || reset) {
         this.respond(response, 200, { events: ready, epoch: this.epoch, ...(reset ? { reset: true } : {}) })
         return

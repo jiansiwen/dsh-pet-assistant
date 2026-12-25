@@ -27,8 +27,8 @@ const cells = (parsed: { rows: readonly { cells: readonly string[] }[] }): (read
   parsed.rows.map(row => row.cells)
 
 describe('工作台与设置分组', () => {
-  it('保留九项功能，工作与配置分开，其他设置在最后', () => {
-    assert.deepEqual(workbenchEntries('workbench').map(item => item.id), ['todo', 'report', 'meeting'])
+  it('保留十项功能（含随手记），工作与配置分开，其他设置在最后', () => {
+    assert.deepEqual(workbenchEntries('workbench').map(item => item.id), ['todo', 'notes', 'report', 'meeting'])
     assert.deepEqual(workbenchEntries('settings').map(item => item.id), ['team', 'skills', 'pet', 'mail', 'wecom', 'settings'])
     assert.equal(workbenchEntries('settings').at(-1)?.label, '其他设置')
   })

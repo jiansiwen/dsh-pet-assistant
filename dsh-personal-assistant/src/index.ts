@@ -111,6 +111,9 @@ import { MaterialStore } from './materials.ts'
 import { intakeEvidence, type IntakeResult } from './evidence-intake.ts'
 import { mountReportWorkbench } from './workbench.ts'
 import { fileKeyCodec, SubAssistantSecrets } from './sub-assistant-secrets.ts'
+import { QuickNotesStore } from './quick-notes.ts'
+import { registerNoteTools } from './note-tools.ts'
+import { NOTE_SET_USAGE, parseNoteCommand } from './note-commands.ts'
 import { SubAssistantRegistry } from './sub-assistant-registry.ts'
 import { SubAssistantDispatch } from './sub-assistant-dispatch.ts'
 import { MemberScheduler } from './member-scheduler.ts'
@@ -635,6 +638,49 @@ function mountUserCommands(ctx: PluginContext, deps: UserCommandDeps): boolean {
       },
     })
 
+    // ── 随手记：列表 + 增删改（owner=本人桌面操作；内容用 base64url JSON 传，避免多行正文被分词截断）──
+    register({
+      name: 'assistant-notes',
+      description: '读取全部随手记（只读，JSON）',
+      recordInput: false,
+      async handler() {
+        const tasks = deps.tasks
+        if (tasks === undefined) return { kind: 'success' as const, text: JSON.stringify({ ok: false, message: '随手记不可用' }) }
+        try {
+          const result = await tasks.request('GET', '/companion/v1/notes', null, 'owner')
+          return { kind: 'success' as const, text: JSON.stringify({ ok: result.status === 200, ...(result.body as Record<string, unknown>) }) }
+        } catch {
+          return { kind: 'success' as const, text: JSON.stringify({ ok: false, message: '随手记暂时读不到' }) }
+        }
+      },
+    })
+    register({
+      name: 'assistant-note-set',
+      description: '新增/修改/删除随手记（写操作走本人桌面可信路由）',
+      recordInput: false,
+      async handler(invocation) {
+        const command = parseNoteCommand(invocation.rawInput)
+        if (command === null) return { kind: 'success' as const, text: NOTE_SET_USAGE }
+        const tasks = deps.tasks
+        if (tasks === undefined) return { kind: 'error' as const, text: '随手记不可用' }
+        try {
+          const result = command.action === 'delete'
+            ? await tasks.request('POST', `/companion/v1/notes/${encodeURIComponent(command.id)}/delete`, {}, 'owner')
+            : await tasks.request('POST', '/companion/v1/notes', {
+                ...(command.id === undefined ? {} : { id: command.id }),
+                ...(command.title === undefined ? {} : { title: command.title }),
+                ...(command.body === undefined ? {} : { body: command.body }),
+                ...(command.tags === undefined ? {} : { tags: command.tags }),
+              }, 'owner')
+          if (result.status === 200) return { kind: 'success' as const, text: command.action === 'delete' ? '随手记已删除' : '随手记已保存' }
+          const message = (result.body as { message?: unknown } | null)?.message
+          return { kind: 'error' as const, text: `随手记没改动：${typeof message === 'string' && message !== '' ? message : '桌面还没有确认'}` }
+        } catch {
+          return { kind: 'error' as const, text: '随手记没改动：任务运行时暂时不可用' }
+        }
+      },
+    })
+
     // ── 工作台概览（只读，无副作用）──────────────────────────────
     // 客户端只能通过 `remote.commands.execute(sessionId, '/命令')` 拿数据，
     // 所以每个数字都做成一条命令；文本已经格式化好（≤40 字），前端直接显示。
@@ -1009,6 +1055,11 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
   const skills = new SkillStore(db)
   const workItems = new WorkItemStore(db)
   const migrations = new MigrationStore(db)
+  // 随手记：用户自己的本机加密记事本（不是 AI 记忆）；密钥是同目录下的 0600 随机密钥文件。
+  const quickNotes = new QuickNotesStore(
+    path.join(home, 'personal-assistant', 'quick-notes.json'),
+    fileKeyCodec(path.join(home, 'personal-assistant', 'quick-notes.key')),
+  )
   ctx.effect(() => () => db.close(), 'personal-assistant:store')
 
   const classifier = new Classifier(config.customRules)
@@ -1936,6 +1987,7 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     },
     defaultModel: () => resolveDefaultModel(home), changed: () => bridge.notifyApprovalSnapshot(),
     activeTasks: id => teamStore.activeTaskCount(id), assistant: memberAssistant, minutesSession,
+    notes: quickNotes,
     mailNoticeAttention: () => {
       const mail = readMailImapConfig(home)
       return mail ? teamStore.mailNoticeAttention(mailWatchAccountKey(mail), null) : []
@@ -2120,6 +2172,8 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     },
     memberSchedules: { request: (method, pathname, body) => memberManagement.request(method, pathname, body) },
   }))
+  // 随手记工具：记/查/删（删除两段式确认）；和其余助理工具一样随「个人助理模式」开关挂撤。
+  surface.add('note-tools', () => registerNoteTools(ctx as never, quickNotes))
   // 一键入口：输入框「+ → 指令」里的召唤与开关，不经过模型、不产生消息。
   // 工作台概览的数据源：全部只读，且都复用既有存储（team.sqlite 的任务表 / work_items 表）。
   // 会议数没有本地数据源 —— 会议记录在桌宠侧（dsh-pet 的 meetings.sqlite），插件这边读不到，

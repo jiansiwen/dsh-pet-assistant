@@ -1022,6 +1022,9 @@ export class BridgeClient {
         if (this.stopped || this.info !== info) return
       }
       if (body.reset && !body.events?.length) this.seq = 0
+      // 整批重放（reset=true）里的都是事件环里留存的历史事件：游标照旧推进，但历史 session-ended
+      // 不能当成"会话刚刚结束" —— 否则断线重连/代次重连会重放旧结束，把宠物反复收起。
+      const replayed = body.reset === true
       for (const event of body.events ?? []) {
         if (typeof event.seq === 'number' && event.seq > this.seq) this.seq = event.seq
         if (event.type === 'session/update') {
@@ -1053,7 +1056,8 @@ export class BridgeClient {
         } else if (event.type === 'session-ended') {
           // 会话结束不等于桥接消失：插件仍在线（未绑定），之后网页召唤或桌面开启的新会话都从这条事件流到达，
           // 所以继续轮询；未绑定的空快照随同一批事件到达，不必再伪报"连接断开"。
-          this.callbacks?.onSessionEnded()
+          // 重放批次里的 session-ended 是历史事件，按实时事件处理会让每次重连都把宠物收起一次。
+          if (!replayed) this.callbacks?.onSessionEnded()
           continue
         } else if (event.type === 'proactive') {
           const message = typeof event.message === 'string' ? event.message : ''

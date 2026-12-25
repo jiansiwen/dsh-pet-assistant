@@ -101,7 +101,7 @@ describe('状态到动作与角标的映射', () => {
   })
 
   test('认不出的状态不猜动作，交给行为引擎按生活态自己挑', () => {
-    for (const status of ['created', 'queued', 'failed', 'cancelled', 'unknown', undefined] as const) {
+    for (const status of ['created', 'queued', 'blocked', 'failed', 'cancelled', 'unknown', undefined] as const) {
       assert.equal(actionForStatus(status), null, String(status))
     }
   })
@@ -112,6 +112,7 @@ describe('状态到动作与角标的映射', () => {
     assert.equal(isWorking('cancelled'), false)
     assert.equal(isWorking(undefined), false)
     assert.equal(isWorking('unknown'), false, '拿不到状态不算工作证据，陈旧 unknown 不该永久钉住角色')
+    assert.equal(isWorking('blocked'), false, '卡住的任务不算还在干活：否则陈旧 blocked 会压过退下名单，永远下不了台')
     for (const status of [
       'created',
       'queued',
@@ -122,6 +123,12 @@ describe('状态到动作与角标的映射', () => {
     ] as const) {
       assert.equal(isWorking(status), true, status)
     }
+  })
+
+  test('陈旧 blocked 任务 + 持久化退下：重启后仍应保持下台', () => {
+    const statuses = projectTaskStatuses([task({ taskId: 'stuck', ownerId: 'koala', status: 'blocked', updatedAt: 9_999 })])
+    assert.equal(statuses.koala, 'blocked')
+    assert.equal(nextStageLinger(0, isWorking(statuses.koala), true, 1000), 0)
   })
 
   test('待批准与待用户是唯一需要角标的两种', () => {

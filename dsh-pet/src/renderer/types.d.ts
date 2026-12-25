@@ -52,7 +52,7 @@ export interface MemberNotice { kind: 'mail' | 'member'; text: string; memberId?
  */
 export type SettingsPage =
   | 'workbench' | 'settings'
-  | 'chat' | 'todo' | 'mail' | 'wecom' | 'report' | 'meeting'
+  | 'chat' | 'todo' | 'notes' | 'mail' | 'wecom' | 'report' | 'meeting'
   | 'team' | 'approvals' | 'doc' | 'voice' | 'appearance' | 'learning' | 'general'
   | 'agent' | 'reminders'
   | AssistantSettingsPage
@@ -662,6 +662,12 @@ export interface PetApi extends MemberApi, RolePresetApi {
   ownerMemoriesSave(input: { id?: string; kind: string; topic: string; text: string; visibility?: 'private' }): Promise<{ ok: boolean; records?: Array<{ id: string; kind: string; topic: string; text: string; scope: string; status: string; sensitivity: string; revision: number; updatedAt: number; expiresAt: number | null; shared: boolean }>; error?: string; message?: string }>
   /** 总助理记忆：删除一条。 */
   ownerMemoriesDelete(id: string, reason?: string): Promise<{ ok: boolean; records?: Array<{ id: string; kind: string; topic: string; text: string; scope: string; status: string; sensitivity: string; revision: number; updatedAt: number; expiresAt: number | null; shared: boolean }>; error?: string; message?: string }>
+  /** 随手记：读取全部（本机加密记事本；面板手写不经过模型）。 */
+  notesState(): Promise<{ ok: boolean; notes?: Array<{ id: string; title: string; body: string; tags: string[]; createdAt: number; updatedAt: number }>; error?: string; message?: string }>
+  /** 随手记：新建或修改（带 id 则改那一版）。 */
+  notesSave(input: { id?: string; title?: string; body?: string; tags?: string[] }): Promise<{ ok: boolean; notes?: Array<{ id: string; title: string; body: string; tags: string[]; createdAt: number; updatedAt: number }>; error?: string; message?: string }>
+  /** 随手记：删除一条。 */
+  notesDelete(id: string): Promise<{ ok: boolean; notes?: Array<{ id: string; title: string; body: string; tags: string[]; createdAt: number; updatedAt: number }>; error?: string; message?: string }>
   /** 最近产出过的文件；state='missing' 表示文件已经不在了，界面上要如实标出来。 */
   artifactsState(): Promise<{ ok: boolean; artifacts?: Array<{ path: string; label: string; kind: string; state: 'ok' | 'missing'; createdAt: number }>; message?: string }>
   /** 专属词库：读取列表（行话 → 它指的是什么）。 */

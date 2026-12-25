@@ -9,6 +9,7 @@ import VoiceApiSettings from './VoiceApiSettings.js'
 import AssistantSettings from './AssistantSettings.js'
 import ApprovalSwitchesSettings, { type LocalApprovalFlags } from './ApprovalSwitchesSettings.js'
 import MailSettings from './MailSettings.js'
+import QuickNotesSettings from './QuickNotesSettings.js'
 import ChatOverlay from './ChatOverlay.js'
 import RandomActionsPanel from './RandomActionsPanel.js'
 import PetSettingsPanel, { FastReplySettings, PresentationSettings, ResidencySettings, WorkEvidenceSettings } from './PetSettingsPanel.js'
@@ -3350,6 +3351,8 @@ export default function App() {
               {/* 催办间隔仍然留在这一页：它是"要看的东西"的一部分，挪走就等于藏起来。 */}
               <AssistantSettings key="reminders" section="reminders" />
             </>
+          ) : settingsPage === 'notes' ? (
+            <QuickNotesSettings showToast={showToast} />
           ) : settingsPage === 'mail' ? (
             <MailSettings />
           ) : settingsPage === 'report' ? (

@@ -5,6 +5,7 @@ import type { Box } from '../renderer/stage-layout.js'
 import type { VoiceApiInput, VoiceApiKind, VoiceApiResult } from '../voice-api-types.js'
 import type { AssistantSettingsResult, AssistantSettingsSection } from '../assistant-settings-types.js'
 import type { OwnerMemoriesResult } from '../main/assistant-settings.js'
+import type { NoteSaveInput, NotesResult } from '../main/notes-management.js'
 import type { AssistantMailAnalysesResult, AssistantMailInput, AssistantMailResult } from '../main/assistant-mail.js'
 import type { MemberAction, MemberCommandInputs, MemberDraft, MemberResult, MemoryRecord } from '../member-types.js'
 import type { RolePresetResult } from '../role-preset-types.js'
@@ -105,6 +106,10 @@ contextBridge.exposeInMainWorld('petApi', {
     ipcRenderer.invoke('assistant-owner-memories-save', input) as Promise<OwnerMemoriesResult>,
   ownerMemoriesDelete: (id: string, reason?: string) =>
     ipcRenderer.invoke('assistant-owner-memories-delete', id, reason) as Promise<OwnerMemoriesResult>,
+  /* 随手记：用户自己的本机记事本（加密保存）；面板手写不经过任何模型。 */
+  notesState: () => ipcRenderer.invoke('assistant-notes-state') as Promise<NotesResult>,
+  notesSave: (input: NoteSaveInput) => ipcRenderer.invoke('assistant-notes-save', input) as Promise<NotesResult>,
+  notesDelete: (id: string) => ipcRenderer.invoke('assistant-notes-delete', id) as Promise<NotesResult>,
   skillsUpdate: (action: 'promote' | 'rollback' | 'retire', id: string, version?: number) =>
     ipcRenderer.invoke('assistant-skills-update', action, id, version) as Promise<{ ok: boolean; skills?: Array<{ id: string; assistantId: string; assistantName: string; name: string; body: string; version: number; status: string; createdAt: number }>; message?: string }>,
   /* 统一产物列表（最近产出过的文件）；只读。 */

@@ -467,6 +467,8 @@ test('通道清单：舞台侧注册的每一条都该在，一条不多', () =>
     'assistant-settings-state', 'assistant-settings-save',
     'assistant-approval-switches-state', 'assistant-approval-switches-save',
     'assistant-owner-memories-state', 'assistant-owner-memories-save', 'assistant-owner-memories-delete',
+    // 随手记（用户自己的本机记事本）：列表 / 保存 / 删除，全部走舞台发送方校验与 owner 转发。
+    'assistant-notes-state', 'assistant-notes-save', 'assistant-notes-delete',
     'assistant-mail-state', 'assistant-mail-save', 'assistant-mail-analyses',
     // 讲解口令打断后的 6 秒提问窗口：超时把暂停的讲解接回去；口令应答走预合成短句。
     'doc-resume',
@@ -524,6 +526,7 @@ test('通道清单：preload 暴露给渲染层的每条通道，主进程都真
     'role-presets-list', 'role-preset-save', 'role-preset-apply',
     'custom-skins-list', 'asset-studio-open',
     'fast-reply-state', 'fast-reply-save', 'fast-reply-test',
+    'assistant-notes-state', 'assistant-notes-save', 'assistant-notes-delete',
   ]
   for (const channel of exposed) {
     assert.ok(ipcHandlers.has(channel) || ipcListeners.has(channel), `preload 暴露了 ${channel}，主进程没接`)

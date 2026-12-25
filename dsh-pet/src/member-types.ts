@@ -1,5 +1,5 @@
 /** 宿主 member-contract.ts / memory.ts 的本地镜像，不跨包加载运行时代码。 */
-export const MEMBER_CAPABILITIES = ['wecom', 'mail', 'meeting', 'document', 'activity', 'reminders', 'computer', 'platform'] as const
+export const MEMBER_CAPABILITIES = ['wecom', 'mail', 'meeting', 'document', 'activity', 'reminders', 'notes', 'computer', 'platform'] as const
 export type MemberCapability = typeof MEMBER_CAPABILITIES[number]
 export const MEMBER_PERMISSION_MODES = ['ask', 'auto', 'full'] as const
 export type MemberPermissionMode = typeof MEMBER_PERMISSION_MODES[number]
@@ -24,6 +24,8 @@ export const MEMBER_REPORT_LABELS: Record<MemberReportMode, { title: string; hin
 export const MEMBER_CAPABILITY_LABELS: Record<MemberCapability, string> = {
   wecom: '企业微信接收', mail: '邮件收发与分析', meeting: '会议记录', document: '文档讲解',
   activity: '读取已授权活动 / 日报', reminders: '创建提醒',
+  /* 用户自己的本机加密记事本：赋权后可查、可记、可改、可删（删除仍须本人确认）。 */
+  notes: '随手记（查/记/改/删用户的私人记事本）',
   /* 底座能力：看屏幕、点、输入。默认关闭——它碰的是本人正在用的这台机器。 */
   computer: '操作电脑与浏览器（每次动作都要你批准）',
   platform: '对接外部智能助理平台（查询/上传知识库，配置驱动）',
