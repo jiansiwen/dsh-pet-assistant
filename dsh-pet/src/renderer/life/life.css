@@ -1,0 +1,459 @@
+/*
+ * 生活功能样式：快捷栏 / 提醒气泡 / 四个详情页。
+ *
+ * 颜色零字面量：全部引用 tokens.css。组件内 SVG 的 --life-accent / --life-track
+ * 在这里落到既有令牌上（组件里的回退值只在样式缺失时兜底）。
+ * 倒计时与数字一律 tabular-nums：秒级跳字不能把版面晃来晃去。
+ * 卡片 contain 隔离：叶子每秒重绘不牵连整页布局。
+ */
+
+.life-quick-dock,
+.life-quick-popover,
+.life-reminder-bubble {
+  --life-accent: var(--settings-accent);
+  --life-track: var(--rule);
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 40;
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  box-shadow: var(--e-3);
+  contain: layout style paint;
+  font-family: var(--font-ui);
+  color: var(--ink);
+}
+
+/* ===== 快捷操作栏 ===== */
+
+.life-quick-dock {
+  display: flex;
+  align-items: stretch;
+  gap: var(--s-1);
+  padding: var(--s-2);
+  max-width: min(560px, calc(100vw - 16px));
+  flex-wrap: wrap;
+}
+.life-dock-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--paper-sunken);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--t-base);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease);
+}
+.life-dock-btn:hover { background: var(--paper-hover); }
+.life-dock-btn:disabled { opacity: .5; cursor: default; }
+.life-dock-btn.is-primary { background: var(--indigo); color: var(--paper-raised); }
+.life-dock-btn.is-primary:hover { background: var(--indigo-hover); }
+.life-dock-label { white-space: nowrap; }
+.life-dock-badge {
+  font-size: var(--t-xs);
+  color: var(--ink-3);
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.life-dock-btn.is-primary .life-dock-badge { color: var(--indigo-lift); }
+.life-dock-error { font-size: var(--t-sm); color: var(--danger); padding: var(--s-1) var(--s-2); width: 100%; }
+
+/* ===== 速记浮框 ===== */
+
+.life-quick-popover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  width: min(300px, calc(100vw - 16px));
+}
+.life-popover-input,
+.life-popover-time {
+  padding: var(--s-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--t-base);
+  color: var(--ink);
+}
+.life-popover-actions { display: flex; justify-content: flex-end; gap: var(--s-2); }
+.life-popover-cancel,
+.life-popover-save {
+  padding: var(--s-1) var(--s-3);
+  border-radius: var(--r-control);
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--t-base);
+  cursor: pointer;
+}
+.life-popover-save { background: var(--indigo); border-color: var(--indigo); color: var(--paper-raised); }
+.life-popover-save:hover { background: var(--indigo-hover); }
+.life-popover-save:disabled { opacity: .5; cursor: default; }
+
+/* ===== 右键喝水杯量菜单（复用浮框容器） ===== */
+
+.life-drink-title { font-size: var(--t-sm); color: var(--ink-3); }
+.life-drink-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.life-drink-chip {
+  padding: var(--s-1) var(--s-3);
+  border-radius: var(--r-control);
+  border: 1px solid var(--rule-strong);
+  background: var(--paper-sunken);
+  font: inherit;
+  font-size: var(--t-base);
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease);
+}
+.life-drink-chip:hover { background: var(--paper-hover); }
+.life-drink-chip:disabled { opacity: .5; cursor: default; }
+
+/* ===== 提醒气泡 ===== */
+
+.life-reminder-bubble {
+  width: min(320px, calc(100vw - 16px));
+  padding: var(--s-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.life-reminder-title { font-size: var(--t-md); font-weight: 600; display: flex; align-items: baseline; gap: var(--s-2); }
+.life-reminder-pending {
+  font-size: var(--t-xs);
+  font-weight: 400;
+  color: var(--win-amber-ink);
+  background: var(--win-amber-wash);
+  border-radius: var(--r-pill);
+  padding: 1px var(--s-2);
+}
+.life-reminder-body { font-size: var(--t-base); color: var(--ink-2); line-height: var(--lh-base); }
+.life-reminder-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.life-reminder-btn {
+  padding: var(--s-1) var(--s-3);
+  border-radius: var(--r-control);
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--t-base);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.life-reminder-btn:hover { background: var(--paper-hover); }
+.life-reminder-btn.is-primary { background: var(--indigo); border-color: var(--indigo); color: var(--paper-raised); }
+.life-reminder-btn.is-primary:hover { background: var(--indigo-hover); }
+.life-reminder-btn:disabled { opacity: .5; cursor: default; }
+
+/* ===== 详情页骨架 ===== */
+
+.life-page {
+  --life-accent: var(--settings-accent);
+  --life-track: var(--rule);
+  display: flex;
+  gap: var(--s-4);
+  min-height: 320px;
+  font-family: var(--font-ui);
+  color: var(--ink);
+}
+.life-page-loading,
+.life-empty { padding: var(--s-6); color: var(--ink-3); font-size: var(--t-base); }
+.life-subnav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  min-width: 128px;
+  padding: var(--s-2);
+  background: var(--settings-rail);
+  border-radius: var(--r-surface);
+  align-self: flex-start;
+}
+.life-subnav-btn {
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  text-align: left;
+  font: inherit;
+  font-size: var(--t-base);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.life-subnav-btn:hover { background: var(--paper-hover); }
+.life-subnav-btn.is-active { background: var(--settings-accent-wash); color: var(--settings-accent); font-weight: 600; }
+.life-tip-card {
+  margin-top: var(--s-3);
+  padding: var(--s-2);
+  font-size: var(--t-xs);
+  color: var(--ink-3);
+  background: var(--paper);
+  border-radius: var(--r-control);
+  line-height: var(--lh-base);
+}
+.life-page-body { flex: 1; display: flex; flex-direction: column; gap: var(--s-3); min-width: 0; }
+.life-card {
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-surface);
+  box-shadow: var(--e-1);
+  padding: var(--s-4);
+  contain: layout style paint;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.life-card-title { margin: 0; font-size: var(--t-md); }
+.life-card-subtitle { margin: var(--s-2) 0 0; font-size: var(--t-sm); color: var(--ink-3); }
+.life-error { font-size: var(--t-sm); color: var(--danger); }
+
+/* ===== 通用控件 ===== */
+
+.life-field { display: flex; flex-direction: column; gap: var(--s-1); font-size: var(--t-sm); color: var(--ink-3); }
+.life-field :is(input, select, textarea) {
+  padding: var(--s-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--t-base);
+  color: var(--ink);
+}
+.life-switch,
+.life-radio { display: inline-flex; align-items: center; gap: var(--s-1); font-size: var(--t-base); color: var(--ink-2); cursor: pointer; }
+.life-mode-row { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.life-time-range { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: flex-end; }
+.life-time-range > span { color: var(--ink-3); font-size: var(--t-sm); }
+.life-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: 2px var(--s-2);
+  border-radius: var(--r-pill);
+  background: var(--settings-accent-wash);
+  color: var(--settings-accent);
+  font-size: var(--t-sm);
+}
+.life-chip button { border: 0; background: none; color: inherit; cursor: pointer; font-size: var(--t-base); padding: 0 2px; }
+.life-save-btn {
+  padding: var(--s-2) var(--s-4);
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--indigo);
+  color: var(--paper-raised);
+  font: inherit;
+  font-size: var(--t-base);
+  cursor: pointer;
+}
+.life-save-btn:hover { background: var(--indigo-hover); }
+.life-save-btn:disabled { opacity: .5; cursor: default; }
+.life-progress-track { height: 8px; border-radius: var(--r-pill); background: var(--paper-sunken); overflow: hidden; }
+.life-progress-fill { height: 100%; border-radius: var(--r-pill); background: var(--life-accent); transition: width var(--dur-2) var(--ease); }
+.life-ring-text { font-size: var(--t-xs); fill: var(--ink-2); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.life-cup { flex: none; }
+.life-bars-label { font-size: var(--t-xs); fill: var(--ink-3); }
+.life-inline-edit { border: 0; background: none; color: var(--settings-accent); font: inherit; cursor: pointer; text-decoration: underline dotted; }
+.life-goal-input { width: 90px; padding: 2px var(--s-1); border: 1px solid var(--rule-strong); border-radius: var(--r-control); font: inherit; }
+.life-danger-zone .life-danger,
+.life-danger { color: var(--danger); }
+.life-danger-note { font-size: var(--t-sm); color: var(--ink-3); margin: 0; }
+.life-card button:not(.life-save-btn):not(.life-chip button):not(.life-inline-edit) {
+  padding: var(--s-1) var(--s-3);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--t-base);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.life-card button:not(.life-save-btn):hover { background: var(--paper-hover); }
+.life-card button.life-danger { border-color: var(--danger); background: var(--danger-wash); }
+
+/* ===== 喝水页 ===== */
+
+.life-water-progress { flex-direction: row; align-items: center; gap: var(--s-5); }
+.life-water-progress-main { flex: 1; display: flex; flex-direction: column; gap: var(--s-2); }
+.life-water-big { font-size: 34px; font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.life-water-unit { font-size: var(--t-md); font-weight: 400; color: var(--ink-3); margin-left: var(--s-1); }
+.life-water-goal { font-size: var(--t-sm); color: var(--ink-3); display: flex; align-items: center; gap: var(--s-1); }
+.life-water-remaining { font-size: var(--t-sm); color: var(--ink-2); }
+.life-quick-amounts { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.life-amount-btn { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.life-custom-amount { display: flex; gap: var(--s-2); }
+.life-custom-amount input { width: 160px; padding: var(--s-2); border: 1px solid var(--rule-strong); border-radius: var(--r-control); font: inherit; }
+.life-plan-row { display: flex; gap: var(--s-4); }
+.life-plan-next { font-size: var(--t-base); color: var(--ink-2); font-variant-numeric: tabular-nums; display: flex; gap: var(--s-2); align-items: baseline; }
+.life-plan-smart { font-size: var(--t-xs); color: var(--settings-accent); }
+.life-plan-dnd { font-size: var(--t-sm); color: var(--ink-3); }
+.life-plan-actions { display: flex; gap: var(--s-2); }
+.life-log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-1); }
+.life-log-item { display: flex; align-items: center; gap: var(--s-3); font-size: var(--t-base); font-variant-numeric: tabular-nums; }
+.life-log-amount { color: var(--settings-accent); font-family: var(--font-num); }
+.life-log-delete { margin-left: auto; }
+.life-undo { align-self: flex-start; }
+.life-week-row { display: flex; align-items: center; gap: var(--s-3); font-size: var(--t-base); }
+.life-week-days { display: flex; gap: var(--s-2); flex-wrap: wrap; }
+.life-week-day { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: var(--t-xs); color: var(--ink-3); }
+.life-week-day.is-reached .life-week-label { color: var(--settings-accent); font-weight: 600; }
+.life-week-ml { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.life-fixed-times { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.life-fixed-times input { padding: var(--s-1) var(--s-2); border: 1px solid var(--rule-strong); border-radius: var(--r-control); font: inherit; }
+.life-stats-grid { display: flex; flex-wrap: wrap; gap: var(--s-3); font-size: var(--t-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.life-stats-rhythm { display: flex; flex-direction: column; gap: var(--s-2); }
+.life-rhythm-item { display: grid; grid-template-columns: 130px 1fr 70px; gap: var(--s-2); align-items: center; font-size: var(--t-sm); }
+.life-stats-analysis { font-size: var(--t-sm); color: var(--ink-2); line-height: var(--lh-base); margin: 0; }
+
+/* ===== 下班倒计时页 ===== */
+
+.life-offwork { gap: var(--s-5); }
+.life-offwork-preview { display: flex; flex-direction: column; gap: var(--s-3); min-width: 300px; flex: 1; }
+.life-offwork-preview-tag {
+  align-self: flex-start;
+  padding: 2px var(--s-3);
+  border-radius: var(--r-pill);
+  background: var(--settings-accent-wash);
+  color: var(--settings-accent);
+  font-size: var(--t-sm);
+}
+.life-offwork-carousel { display: flex; align-items: center; gap: var(--s-2); }
+.life-carousel-arrow {
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  border-radius: var(--r-pill);
+  width: 30px;
+  height: 30px;
+  font-size: var(--t-lg);
+  color: var(--ink-2);
+  cursor: pointer;
+  flex: none;
+}
+.life-carousel-arrow:hover { background: var(--paper-hover); }
+.life-offwork-card {
+  flex: 1;
+  border-radius: var(--r-panel);
+  padding: var(--s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  contain: layout style paint;
+  background: var(--paper-sunken);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+}
+.life-offwork-card[data-theme="0"] { background: var(--win-amber-wash); }
+.life-offwork-card[data-theme="1"] { background: var(--indigo-wash); }
+.life-offwork-card[data-theme="2"] { background: var(--danger-wash); }
+.life-offwork-card[data-theme="3"] { background: var(--win-green-wash); }
+.life-offwork-card[data-theme="4"] { background: var(--rail); color: var(--rail-text); border-color: var(--rail-line); }
+.life-offwork-card[data-theme="4"] .life-stat-num { color: var(--paper-raised); }
+.life-offwork-card[data-theme="4"] .life-progress-track { background: var(--rail-active); }
+.life-offwork-headline { font-size: var(--t-lg); font-weight: 600; display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; }
+.life-offwork-clock { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: var(--t-xl); }
+.life-offwork-phase { font-size: var(--t-xs); color: var(--win-amber-ink); }
+.life-offwork-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s-2); }
+.life-offwork-stat { display: flex; flex-direction: column; gap: 2px; font-size: var(--t-xs); }
+.life-stat-num { font-size: var(--t-md); font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.life-carousel-dots { display: flex; justify-content: center; gap: var(--s-2); }
+.life-carousel-dot { width: 8px; height: 8px; border-radius: 50%; border: 0; background: var(--rule-strong); cursor: pointer; padding: 0; }
+.life-carousel-dot.is-active { background: var(--settings-accent); }
+.life-offwork-pet { display: flex; justify-content: center; }
+.life-offwork-pet img { width: 120px; height: 120px; object-fit: contain; }
+.life-offwork-pet-placeholder { font-size: 48px; opacity: .4; }
+.life-offwork-settings { flex: 1; display: flex; flex-direction: column; gap: var(--s-3); min-width: 0; }
+.life-weekday-picks { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.life-sync-status { font-size: var(--t-sm); color: var(--ink-2); }
+.life-theme-grid { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.life-theme-swatch {
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-surface);
+  border: 2px solid transparent;
+  font: inherit;
+  font-size: var(--t-base);
+  cursor: pointer;
+  background: var(--paper-sunken);
+  color: var(--ink-2);
+}
+.life-theme-swatch[data-theme="0"] { background: var(--win-amber-wash); }
+.life-theme-swatch[data-theme="1"] { background: var(--indigo-wash); }
+.life-theme-swatch[data-theme="2"] { background: var(--danger-wash); }
+.life-theme-swatch[data-theme="3"] { background: var(--win-green-wash); }
+.life-theme-swatch[data-theme="4"] { background: var(--rail); color: var(--rail-text); }
+.life-theme-swatch.is-active { border-color: var(--settings-accent); }
+.life-theme-note { font-size: var(--t-sm); color: var(--ink-3); margin: 0; }
+.life-offwork-save { display: flex; justify-content: flex-end; }
+
+/* ===== 日程 / 备忘页 ===== */
+
+.life-schedule,
+.life-memo { flex-direction: column; }
+.life-schedule-toolbar { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.life-schedule-toolbar .life-save-btn { margin-left: auto; }
+.life-day-filter { display: flex; gap: var(--s-1); align-items: center; }
+.life-day-filter input { padding: var(--s-1) var(--s-2); border: 1px solid var(--rule-strong); border-radius: var(--r-control); font: inherit; }
+.life-memo-search {
+  padding: var(--s-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--t-base);
+  min-width: 180px;
+}
+.life-schedule-form { gap: var(--s-3); }
+.life-schedule-list,
+.life-memo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-2); }
+.life-schedule-item,
+.life-memo-item {
+  display: flex;
+  gap: var(--s-3);
+  align-items: flex-start;
+  padding: var(--s-3);
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-surface);
+  contain: layout style paint;
+}
+.life-schedule-item.is-done .life-schedule-title,
+.life-memo-item.is-done .life-memo-title { text-decoration: line-through; color: var(--ink-4); }
+.life-memo-item.is-pinned { border-color: var(--settings-rule); background: var(--settings-rail); }
+.life-schedule-check { padding-top: 2px; }
+.life-schedule-main,
+.life-memo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.life-schedule-title,
+.life-memo-title { font-size: var(--t-base); font-weight: 600; display: flex; align-items: center; gap: var(--s-2); }
+.life-schedule-time,
+.life-schedule-next,
+.life-schedule-notes,
+.life-memo-content { font-size: var(--t-sm); color: var(--ink-3); }
+.life-memo-content { white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.life-schedule-next { font-variant-numeric: tabular-nums; }
+.life-schedule-actions,
+.life-memo-actions { display: flex; flex-wrap: wrap; gap: var(--s-1); justify-content: flex-end; }
+.life-schedule-actions button,
+.life-memo-actions button {
+  padding: 2px var(--s-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  font: inherit;
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.life-schedule-actions button:hover,
+.life-memo-actions button:hover { background: var(--paper-hover); }
+.life-schedule-actions button.life-danger,
+.life-memo-actions button.life-danger { border-color: var(--danger); color: var(--danger); background: var(--danger-wash); }
+.life-memo-pin { font-size: var(--t-sm); }

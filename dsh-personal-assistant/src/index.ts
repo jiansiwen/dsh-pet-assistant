@@ -85,6 +85,7 @@ import {
 import { ChannelManager, channelAccountKey, type ChannelSettings } from './channels.ts'
 import { registerMeetingMailTools } from './meeting-mail.ts'
 import { registerMeetingPresentationTools } from './meeting-presentation-tools.ts'
+import { registerLifeTools } from './life-tools.ts'
 import { createWeComAdapter, readWeComConfig, weComFiles } from './wecom.ts'
 import { AssistantSettings } from './assistant-settings.ts'
 import { configureChannelAgent } from './channel-agent-settings.ts'
@@ -1698,6 +1699,11 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
   surface.add('meeting-presentation-tools', () => registerMeetingPresentationTools(ctx as never, {
     binding: agent => bridge.desktopBinding(agent),
     request: (command, payload, options) => bridge.requestDesktopCommand(command, payload, options),
+  }))
+  surface.add('life-tools', () => registerLifeTools(ctx as never, {
+    binding: agent => bridge.desktopBinding(agent),
+    request: (command, payload, options) => bridge.requestDesktopCommand(command, payload, options),
+    log,
   }))
   ctx.effect(() => () => {
     mailWatcher.stop()

@@ -25,6 +25,8 @@ export default function PetSettingsPanel({ page, onPage, onClose, children, quot
   const overview = settingsOverview(page)
   const activeCategory = category && settingsOverview(category) === overview ? category : undefined
   const detail = page !== overview && page !== 'chat'
+  // 生活四页是双栏布局，详情弹窗需要更宽的版面（样式在 settings-surface.css 的 [data-wide]）。
+  const wideDetail = page === 'water' || page === 'offwork' || page === 'schedule' || page === 'memo'
   /** 默认右上角；拖动标题栏时在窗口可见区域内移动浮层。 */
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const dragCleanup = useRef<(() => void) | null>(null)
@@ -81,6 +83,20 @@ export default function PetSettingsPanel({ page, onPage, onClose, children, quot
     const rect = panel.current.getBoundingClientRect()
     registerCharacterHitbox('__settings__', { x1: rect.left, y1: rect.top, x2: rect.right, y2: rect.bottom })
   }, [pos])
+  // 详情弹窗可能超出面板本体（生活页加宽后尤其如此），单独注册命中盒防止点击穿透。
+  useLayoutEffect(() => {
+    const element = dialog.current
+    if (!detail || !element) return
+    const measure = () => {
+      const rect = element.getBoundingClientRect()
+      registerCharacterHitbox('__settings_detail__', { x1: rect.left, y1: rect.top, x2: rect.right, y2: rect.bottom })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    window.addEventListener('resize', measure)
+    return () => { observer.disconnect(); window.removeEventListener('resize', measure); unregisterCharacterHitbox('__settings_detail__') }
+  }, [detail])
 
   const groups = settingsNavGroups()
   const items = groups[overview === 'workbench' ? 0 : 1].items
@@ -137,6 +153,7 @@ export default function PetSettingsPanel({ page, onPage, onClose, children, quot
       {rows.length === 0 && <p className="management-hint" role="status">没有匹配的功能，可以清空搜索再试。</p>}
     </div>
     {detail && <dialog className="management-detail" ref={dialog} aria-labelledby="management-detail-title"
+      data-wide={wideDetail ? 'true' : undefined}
       onCancel={event => { event.preventDefault(); onPage(overview) }}>
       <header className="management-header">
         <div className="management-brand-copy"><h2 id="management-detail-title">{itemMeta.title}</h2><p className="management-header-sub">{itemMeta.summary}</p></div>

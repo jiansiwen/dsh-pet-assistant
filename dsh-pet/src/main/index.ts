@@ -20,6 +20,8 @@ import { registerCompanionTasks, type CompanionTasksHandle } from './companion-t
 import { registerAssistantSettings } from './assistant-settings.ts'
 import { registerAssistantMail } from './assistant-mail.ts'
 import { registerNotesManagement } from './notes-management.ts'
+import { createLifeService, type LifeService } from './life/service.ts'
+import { handleLifeDesktopCommand, registerLifeIpc } from './life/ipc.ts'
 import { FastReplyService, type FastReplyInput } from './fast-reply.ts'
 import { registerMemberManagement } from './member-management.ts'
 import { MemberEditorWindow } from './member-editor-window.ts'
@@ -252,7 +254,7 @@ function acceptSession(update: SessionUpdate): void {
 }
 
 /** 工作台可以被"从 DSH 打开"的页面：与渲染层 settings-nav.ts 的九项 id 对齐。 */
-const WORKBENCH_PAGES = ['todo', 'meeting', 'report', 'team', 'doc', 'general'] as const
+const WORKBENCH_PAGES = ['todo', 'meeting', 'report', 'team', 'doc', 'general', 'water', 'offwork', 'schedule', 'memo'] as const
 
 function openSettings(page: SettingsPage): void {
   if (!win) return
@@ -512,7 +514,8 @@ function createWindow(): void {
     const area = screen.getPrimaryDisplay().workArea
     win = createStageWindow({ x: area.x, y: area.y, width: area.width, height: area.height })
   }
-  try { win.setAlwaysOnTop(true, 'screen-saver') } catch (error) { console.error('[dsh-pet] setAlwaysOnTop failed', error) }
+  // floating 层（3）已高于一切普通应用窗口；不用 screen-saver（1000）——那会盖住输入法候选窗（101）等系统 UI，中文打字选不了字。
+  try { win.setAlwaysOnTop(true, 'floating') } catch (error) { console.error('[dsh-pet] setAlwaysOnTop failed', error) }
   try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }) } catch (error) {
     console.error('[dsh-pet] setVisibleOnAllWorkspaces failed', error)
   }
@@ -580,11 +583,17 @@ let petStageVisible = true
 let petFocusMode = false
 let petLocked = false
 let petPresentation = false
+let lifeService: LifeService | null = null
+let unregisterLifeIpc: (() => void) | null = null
+function reconcileLife(): void {
+  try { lifeService?.reconcile() } catch (error) { console.error('[dsh-pet] 生活提醒重算失败:', error) }
+}
 let targetLockHandle: import('./target-lock.ts').TargetLockHandle | null = null
 
 function reportPetState(): void {
   // 会议进行中插件不评估主动提醒；状态以录制器为准，不靠界面猜。
   void bridge.reportPetState({ focus: petFocusMode, visible: petStageVisible, meeting: meetingRecorder?.getState().recording === true, locked: petLocked, screenSharing: petPresentation })
+  reconcileLife()
 }
 
 function applyStageVisible(visible: boolean): void {
@@ -2204,6 +2213,13 @@ async function handleDesktopCommand(raw: unknown): Promise<void> {
     if (claimed.status !== 200 || (claimed.body as { claimed?: unknown } | null)?.claimed !== true
       || controller.signal.aborted || value.expiresAt <= Date.now()) return
     switch (value.command) {
+      case 'life.invoke': {
+        if (!lifeService) throw new Error('生活服务未能启动，请在本机核查错误日志')
+        const result = await handleLifeDesktopCommand(payload, lifeService, controller.signal)
+        if (result.ok) await replyDesktopCommand(value.id, true, result.data)
+        else await replyDesktopCommand(value.id, false, undefined, result.error)
+        return
+      }
       case 'meeting.start': await startMeetingFromDesktop(value.id, payload, value.expiresAt); return
       case 'meeting.recording.start': await startIndependentRecording(value.id, payload, value.expiresAt, controller.signal); return
       case 'meeting.recording.stop': await stopIndependentRecording(value.id, payload, value.expiresAt, controller.signal); return
@@ -2703,7 +2719,7 @@ function raisePetStage(): void {
   try {
     if (typeof win.isVisible === 'function' && !win.isVisible() && typeof win.showInactive === 'function') win.showInactive()
     startStageMouseSync()
-    if (typeof win.setAlwaysOnTop === 'function') win.setAlwaysOnTop(true, 'screen-saver')
+    if (typeof win.setAlwaysOnTop === 'function') win.setAlwaysOnTop(true, 'floating')
     if (typeof win.moveTop === 'function') win.moveTop()
   } catch { /* 个别平台不支持 moveTop 时保持 alwaysOnTop 即可 */ }
 }
@@ -4902,6 +4918,26 @@ async function dispatchPrompt(command: Extract<SessionCommand, { kind: 'prompt' 
 }
 
 function registerIpc(): void {
+  try {
+    lifeService = createLifeService({ userDataDir: app.getPath('userData'),
+      isQuiet: () => petFocusMode || petLocked || petPresentation || !petStageVisible || meetingRecorder?.getState().recording === true,
+      emit: event => sendToRenderer('life-event', event),
+      confirmDestructive: async (title, detail) => {
+        if (!win || win.isDestroyed()) return false
+        return (await dialog.showMessageBox(win, { type: 'warning', title, message: title, detail,
+          buttons: ['取消', '确认'], defaultId: 0, cancelId: 0, noLink: true })).response === 1
+      },
+    })
+    unregisterLifeIpc = registerLifeIpc({ ipcMain, service: lifeService,
+      stageSender: event => stageSender(event as Electron.IpcMainInvokeEvent) })
+  } catch (error) {
+    console.error('[dsh-pet] 生活服务启动失败:', error)
+    lifeService?.dispose(); lifeService = null
+    for (const channel of ['life-action', 'life-alert-respond']) {
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, () => ({ ok: false, code: 'UNAVAILABLE', error: '生活服务无法启动，请核查本机日志；原数据未被覆盖。' }))
+    }
+  }
   meetingRecorder = createMeetingRecorder({
     userDataDir: app.getPath('userData'),
     audio: applyAudio,
@@ -6912,6 +6948,7 @@ if (!gotLock) {
     })
     registerIpc()
     createWindow()
+    lifeService?.start()
 
     host = new CompanionHost(
       {
@@ -7006,6 +7043,7 @@ if (!gotLock) {
     // 动态取 powerMonitor：主进程装配测试里的 electron 替身没有它，缺了只是少这一条恢复路径。
     void import('electron').then(({ powerMonitor }) => powerMonitor?.on('resume', () => {
       sendToRenderer('capture-resume', null)
+      reconcileLife()
       if (audioState.holder === 'wake' && runningWake === 'system') {
         stopWakeListener()
         startWakeListener(onWakeWord, onWakeLost)
@@ -7163,6 +7201,8 @@ app.on('window-all-closed', () => {
 let shutdownStarted = false
 
 app.on('before-quit', event => {
+  unregisterLifeIpc?.(); unregisterLifeIpc = null
+  lifeService?.dispose(); lifeService = null
   globalShortcut.unregisterAll()
   pointerWatcher.dispose()
   stopStageMouseSync()
