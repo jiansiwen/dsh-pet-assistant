@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import TeamStage, { type TeamStageHandle } from './TeamStage.js'
 import TeamPanel from './TeamPanel.js'
 import MemberManagement, { useMemberFeed } from './MemberManagement.js'
@@ -13,6 +13,11 @@ import QuickNotesSettings from './QuickNotesSettings.js'
 import ChatOverlay from './ChatOverlay.js'
 import RandomActionsPanel from './RandomActionsPanel.js'
 import PetSettingsPanel, { FastReplySettings, PresentationSettings, ResidencySettings, WorkEvidenceSettings } from './PetSettingsPanel.js'
+import LifeQuickDock from './life/LifeQuickDock.js'
+import LifeReminderBubble from './life/LifeReminderBubble.js'
+import LifeSettingsRouter, { lifeSettingsOverview } from './life/LifeSettingsRouter.js'
+import { getLifeStore } from './life/useLifeStore.js'
+import { setLifeClockVisible } from './life/life-clock.js'
 import { EnvironmentCheck } from './FirstRunSettings.js'
 import { useSession } from './useSession.js'
 import { useChatDelta } from './useChatDelta.js'
@@ -35,6 +40,7 @@ import {
   stageMemberVisible,
   registerCharacterHitbox,
   unregisterCharacterHitbox,
+  type Box,
   type ExitStage,
   type StageMember,
   type StageTaskStatus,
@@ -42,7 +48,7 @@ import {
 import { KNOWN_SKINS, manifestFor, manifestForLegacySkin, registerCustomSkins } from './character-manifest.js'
 import { customSkinIds } from './custom-skin-registry.js'
 import LoopActionSettings from './LoopActionSettings.js'
-import { clearPetAssetCache } from './usePetImage.js'
+import { clearPetAssetCache, usePetImage } from './usePetImage.js'
 import { PROACTIVE_ACCEPT_MESSAGE } from './proactive-ui.js'
 import { arrayBufferToBase64, pcm16Base64, recordDictation, stopDictation, type DictationHandover } from './dictation.js'
 import { agentVoicePatch, preferNonEmpty } from '../shared/agent-voice-rule.ts'
@@ -76,6 +82,7 @@ import './portal.css'
 import './team.css'
 import './hud.css'
 import './settings-surface.css'
+import './life/life.css'
 
 const QUICK_COMMANDS = ['开启个人助理模式', '我今天干了啥？', '总结今日工作内容']
 
@@ -838,8 +845,12 @@ export default function App() {
   const [characters, setCharacters] = useState<SkinOverrides>({})
   const [assetEpoch, setAssetEpoch] = useState(0)
   const [panelOpen, setPanelOpen] = useState(false)
+  /** 点击宠物弹出的生活快捷栏；与会话框各自独立。 */
+  const [quickDockOpen, setQuickDockOpen] = useState(false)
   /** 管理页与会话显隐独立，切页不影响输入草稿或后台任务。 */
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null)
+  // 右键速记按钮直达详情页时要求落地「全部」视图；仅该次入口生效，导航/关闭即重置。
+  const [lifeInitialView, setLifeInitialView] = useState<'all' | null>(null)
   const [delegateId, setDelegateId] = useState('')
   const [delegateText, setDelegateText] = useState('')
   const [delegating, setDelegating] = useState(false)
@@ -964,6 +975,16 @@ export default function App() {
    */
   const [companion, setCompanion] = useState<CompanionState | null>(null)
   const [stageVisible, setStageVisible] = useState(true)
+  // 生活 store 生命周期：init 幂等、返回 dispose；共享秒钟随舞台隐藏停表。
+  useEffect(() => getLifeStore().init(), [])
+  useEffect(() => { setLifeClockVisible(stageVisible) }, [stageVisible])
+  // 总览两列只在设置打开时订阅：设置关着时生活事件绝不触发 App 重渲染。
+  const lifeStore = getLifeStore()
+  const lifeSnapshot = useSyncExternalStore(
+    useCallback(listener => settingsPage !== null ? lifeStore.subscribeAll(listener) : () => {}, [lifeStore, settingsPage]),
+    lifeStore.getSnapshot)
+  const lifeOverview = lifeSettingsOverview(lifeSnapshot)
+  const chiefPetImage = usePetImage(characters[CHIEF_ASSISTANT_ID]?.skin ?? 'panda')
   /** 主动提醒的候选（§2.7）。null = 没有 待回应的气泡。 */
   const [proactive, setProactive] = useState<{ message: string; suggestDisable: boolean } | null>(null)
   const proactiveTimer = useRef(0)
@@ -1369,7 +1390,7 @@ export default function App() {
   }, [stageVisible, settingsPage, quotaPending])
 
   // 对话框或设置打开时不再竞争空间；收起、隐藏和改变缩放也必须清掉旧计时和锚点。
-  const hoverAvailable = hoverEnabled && stageVisible && !panelOpen && !docQa.visible && settingsPage === null && docked === null
+  const hoverAvailable = hoverEnabled && stageVisible && !panelOpen && !docQa.visible && !quickDockOpen && settingsPage === null && docked === null
   useLayoutEffect(() => {
     resetHover(hoverAvailable)
     return () => clearTimeout(hoverTimer.current)
@@ -1443,7 +1464,7 @@ export default function App() {
   useEffect(() => {
     const stopSettings = window.petApi.onSettingsOpen(setSettingsPage)
     const stopSettingsClose = window.petApi.onSettingsClose(() => setSettingsPage(null))
-    const stopDismiss = window.petApi.onOverlayDismiss(() => setPanelOpen(false))
+    const stopDismiss = window.petApi.onOverlayDismiss(() => { setPanelOpen(false); setQuickDockOpen(false) })
     const stopError = window.petApi.onOverlayError(showToast)
     const stopStepDown = window.petApi.onMemberStepDown(assistantId => {
       if (assistantId === chiefIdRef.current) return
@@ -2382,7 +2403,8 @@ export default function App() {
       window.petApi.mouseState(false)
       if (!moved) {
         poke()
-        setPanelOpen((v) => !v)
+        // 单击弹快捷栏；对话在栏内首个主按钮，快捷键与悬停栏直开对话不变。
+        setQuickDockOpen((v) => !v)
       }
     }
     const onBlur = () => {
@@ -2400,9 +2422,19 @@ export default function App() {
     window.addEventListener('blur', onBlur)
   }, [])
 
+  const lastOverlayRef = useRef<{ open: boolean; settingsOpen: boolean; boxes: Box[] } | null>(null)
   const reportOverlay = useCallback(() => {
-    window.petApi.overlayState(stageVisible && panelOpen, [...stageHitboxes().values()], stageVisible && settingsPage !== null)
-  }, [stageVisible, panelOpen, settingsPage])
+    const open = stageVisible && (panelOpen || quickDockOpen)
+    const settingsOpen = stageVisible && settingsPage !== null
+    const boxes = [...stageHitboxes().values()]
+    const last = lastOverlayRef.current
+    // 脏比较：100ms 轮询大多只是重发同一批盒子；布尔相同且坐标漂移 <1px 就跳过，省冗余 IPC 序列化。
+    if (last && last.open === open && last.settingsOpen === settingsOpen && last.boxes.length === boxes.length
+      && boxes.every((box, i) => Math.abs(box.x1 - last.boxes[i].x1) < 1 && Math.abs(box.y1 - last.boxes[i].y1) < 1
+        && Math.abs(box.x2 - last.boxes[i].x2) < 1 && Math.abs(box.y2 - last.boxes[i].y2) < 1)) return
+    lastOverlayRef.current = { open, settingsOpen, boxes }
+    window.petApi.overlayState(open, boxes, settingsOpen)
+  }, [stageVisible, panelOpen, quickDockOpen, settingsPage])
 
   // 显隐变化立即上报；实时位置与命中盒由两个面板自行登记。
   useEffect(() => { reportOverlay() }, [reportOverlay])
@@ -2410,6 +2442,7 @@ export default function App() {
   useEffect(() => {
     if (!stageVisible) {
       clearStageHitboxes()
+      lastOverlayRef.current = null
       window.petApi.overlayState(false, [], false)
       return
     }
@@ -2420,6 +2453,7 @@ export default function App() {
       clearStageHitboxes()
       interactiveRef.current = false
       window.petApi.mouseState(false)
+      lastOverlayRef.current = null
       window.petApi.overlayState(false, [], false)
     }
   }, [stageVisible, cancelDictation, conversation, stopContinuous])
@@ -3097,26 +3131,46 @@ export default function App() {
         )
       })}
 
+      <LifeQuickDock
+        open={quickDockOpen && stageVisible}
+        stageRef={stageRef}
+        anchorId={chiefIdRef.current ?? ''}
+        onClose={() => setQuickDockOpen(false)}
+        onOpenChat={() => { setQuickDockOpen(false); setPanelOpen(true) }}
+        onOpenSettings={(page, view) => { setQuickDockOpen(false); setSettingsPage(page ?? 'workbench'); setLifeInitialView(view ?? null) }}
+      />
+      {/* 非团队模式 chiefIdRef 为 null（它只认团队成员），气泡须回退到台上主角 cast[0]，否则单宠模式到点提醒永不挂载。 */}
+      <LifeReminderBubble
+        stageRef={stageRef}
+        chiefId={chiefIdRef.current ?? cast[0]?.assistantId ?? ''}
+        quiet={companion?.focusMode === true || presentation || operations?.meeting === 'recording'}
+      />
+
       {settingsPage !== null && (
         <PetSettingsPanel
           page={settingsPage}
           onPage={next => {
             // 「对话」不是一个设置页：收起面板、回到聊天框。用户点它是想接着说话。
             if (next === 'chat') { setSettingsPage(null); setPanelOpen(true); return }
+            setLifeInitialView(null)
             setSettingsPage(next)
           }}
-          onClose={() => setSettingsPage(null)}
+          onClose={() => { setSettingsPage(null); setLifeInitialView(null) }}
           quotaPending={quotaPending}
           status={{ team: memberFeed.state ? (memberFeed.state.enabled ? '已启用' : '已关闭') : '未取得状态',
-            general: runtime?.label, voice: '口令模式', meeting: operations?.meeting === 'recording' ? '正在录音' : undefined }}
+            general: runtime?.label, voice: '口令模式', meeting: operations?.meeting === 'recording' ? '正在录音' : undefined,
+            ...lifeOverview.status }}
           values={{ team: memberFeed.state ? `已启用成员 ${memberFeed.state.members.filter(item => item.profile.enabled).length} 位；可管理记忆范围和定时任务` : undefined,
             approvals: `桌面免确认与加速已开 ${[meetingDocumentAutoApprove === true, meetingIntegrityBypass, meetingEgressAutoApprove, meetingFastTranscribe, skipLocalConfirm, docRootsOpen].filter(Boolean).length}/6 项；可一键全开用于演示`,
             doc: docSpeechMode === 'source' ? '原文朗读；支持用口令暂停' : '模型讲解；支持用口令暂停',
             voice: `回复朗读${readReplies ? '已开启' : '已关闭'}；唤醒与声纹可单独设置`,
-            appearance: `大小 ${Math.round(petScale * 100)}%；透明度 ${Math.round(petOpacity * 100)}%；会话框自动避边${chatDock === 'auto' ? '已开启' : '已关闭'}` }}
+            appearance: `大小 ${Math.round(petScale * 100)}%；透明度 ${Math.round(petOpacity * 100)}%；会话框自动避边${chatDock === 'auto' ? '已开启' : '已关闭'}`,
+            ...lifeOverview.values }}
         >
           {settingsPage === 'workbench' || settingsPage === 'settings' ? null :
-            settingsPage === 'approvals' ? (
+            ['water', 'offwork', 'schedule', 'memo'].includes(settingsPage) ? (
+              <LifeSettingsRouter page={settingsPage} showToast={showToast} petImage={chiefPetImage} initialFilter={lifeInitialView} />
+            ) : settingsPage === 'approvals' ? (
               <ApprovalSwitchesSettings
                 local={{
                   meetingDocumentAutoApprove: meetingDocumentAutoApprove === true,

@@ -42,6 +42,7 @@ import type { AssistantSettingsPage, AssistantSettingsResult, AssistantSettingsS
 import type { AssistantMailAnalysesResult, AssistantMailInput, AssistantMailResult } from '../main/assistant-mail.js'
 import type { MemberAction, MemberApi, MemberCommandInputs, MemberDraft, MemberEditorContext, MemberResult } from '../member-types.js'
 import type { RolePresetApi } from '../role-preset-types.js'
+import type { LifeAction, LifeActionResult, LifeAlert, LifeAlertActionId, LifeEvent } from '../shared/life-types.ts'
 
 export interface MemberNotice { kind: 'mail' | 'member'; text: string; memberId?: string }
 
@@ -53,6 +54,7 @@ export interface MemberNotice { kind: 'mail' | 'member'; text: string; memberId?
 export type SettingsPage =
   | 'workbench' | 'settings'
   | 'chat' | 'todo' | 'notes' | 'mail' | 'wecom' | 'report' | 'meeting'
+  | 'water' | 'offwork' | 'schedule' | 'memo'
   | 'team' | 'approvals' | 'doc' | 'voice' | 'appearance' | 'learning' | 'general'
   | 'agent' | 'reminders'
   | AssistantSettingsPage
@@ -624,6 +626,9 @@ export interface PetApi extends MemberApi, RolePresetApi {
     memberKind: 'text' | 'think' | 'status'; text?: string; memberRole?: 'user' | 'assistant'; memberStatus?: 'running' | 'idle' }) => void): () => void
   onMembersChanged(callback: () => void): () => void
   getState(includeOperations?: boolean): Promise<PetState>
+  lifeAction(action: LifeAction): Promise<LifeActionResult>
+  lifeAlertRespond(id: string, action: LifeAlertActionId, payload?: { amountMl?: number }): Promise<LifeActionResult<LifeAlert | null>>
+  onLifeEvent(callback: (event: LifeEvent) => void): () => void
   getSession(beforeSeq?: number, bindingId?: string): Promise<SessionResult>
   sessionCommand(command: SessionCommand): Promise<SessionResult>
   /** 开启或恢复助理会话；已在线时原样返回，不抢网页会话。 */

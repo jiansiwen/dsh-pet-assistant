@@ -43,6 +43,10 @@ export function settingsNavGroups(): readonly SettingsNavGroup[] {
         { id: 'wecom', title: '企业微信', summary: '配置企业微信连接与已配对会话。' },
         { id: 'report', title: '日报周报', summary: '把今天做的事整理成日报；工作台在独立窗口里。' },
         { id: 'meeting', title: '会议助手', summary: '查看录音状态，整理并核对会议纪要。' },
+        { id: 'water', title: '喝水提醒', summary: '记录每日饮水，按习惯智能提醒；查看进度与统计。' },
+        { id: 'offwork', title: '下班倒计时', summary: '实时下班倒计时与发薪日；支持法定工作日、大小周与节假日同步。' },
+        { id: 'schedule', title: '日程', summary: '记日程与重复安排，到点由桌宠提醒。' },
+        { id: 'memo', title: '备忘录', summary: '置顶、待办与归档的本机备忘，可设提醒时间。' },
       ],
     },
     {

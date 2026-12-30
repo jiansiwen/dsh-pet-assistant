@@ -486,6 +486,8 @@ test('通道清单：舞台侧注册的每一条都该在，一条不多', () =>
     'asset-studio-start-clone', 'asset-studio-apply-voice', 'asset-studio-revoke-voice',
     // 快速应答（快嘴旁路）：配置/测试只认舞台窗口；开启在主进程过原生隐私确认。
     'fast-reply-state', 'fast-reply-save', 'fast-reply-test',
+    // 生活功能（喝水/下班/日程/备忘）：舞台侧动作下发与提醒回应。
+    'life-action', 'life-alert-respond',
   ]
   assert.deepEqual([...ipcListeners.keys()].filter(ch => !ch.startsWith('approval-')).sort(), [...expectedOn].sort())
   assert.deepEqual([...ipcHandlers.keys()].filter(ch => !ch.startsWith('approval-')).sort(), [...expectedHandle].sort())

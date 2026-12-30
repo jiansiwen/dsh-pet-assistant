@@ -94,7 +94,7 @@ dsh web（宿主进程，常驻）
 
 ### 2.2 三层生命周期（刻意分离，勿混淆）
 
-1. **窗口层**（`dsh-pet/src/main/index.ts`）：建透明置顶窗、鼠标穿透、自愈重载、退场动画。
+1. **窗口层**（`dsh-pet/src/main/index.ts`）：建透明置顶窗（**floating 层 3，禁用 screen-saver 1000——会盖住输入法候选窗 101 等系统 UI**）、鼠标穿透、自愈重载、退场动画。
 2. **壳层**（`companion-host.ts`）：托盘常驻、启动 dsh 团队运行时的分阶段握手、运行时所有权。
 3. **桥接层**（`harness.ts` ↔ 插件 `bridge.ts`）：会话绑定与命令通道。
 
@@ -245,6 +245,7 @@ dsh web（宿主进程，常驻）
 | 语音服务配置 | —（插件不碰） | `src/voice-api-types.ts` |
 | 助手设置 | `src/assistant-settings.ts` | `src/assistant-settings-types.ts` |
 | 团队快照/提案 | `src/team-domain.ts` | `src/renderer/types.ts`（TeamSnapshot 等） |
+| 生活功能契约（喝水/下班/日程/备忘） | —（插件只转发桌面命令 `life.invoke`，不持有数据） | `src/shared/life-types.ts`（363）+ `life-calc.ts`（345，纯计算）+ `cn-holidays.ts`（241，2026–2027 离线法定节假日/调休年表） |
 
 会话增量在当前绑定内按条目身份更新；`removedEntryIds` 仅撤下未提交的流式预览，例如失败重试，不能用空历史代替撤下。
 
@@ -483,9 +484,9 @@ dsh 插件（cordis 4，profile 根作用域单例），入口 `src/index.ts`（
 | `proactiveCooldownMs` | 3600000 | 两次提醒最小间隔（60 分钟） |
 | `approvalMode` | `'manual'` | `manual`=日报/偏好走桌面审批；`auto`=用户已明确选择自动记录。**值来自配置文件，模型无法在会话中修改** |
 
-### 4.12 模型工具清单（grep 核实共 80 个）
+### 4.12 模型工具清单（grep 核实共 84 个）
 
-> ⚠️ **文档漂移**：插件 README 称"助理 15 个工具、团队 6 个工具"，实际 `src/` 注册 **80 个**（按注册点：`tools.ts` 35 + `team-tools.ts` 12 + `task-tools.ts` 7 + `member-runtime.ts` 10（按任务动态） + `computer.ts` 7 + `meeting-presentation-tools.ts` 4 + `help-context.ts` 2 + `meeting-mail.ts` 2 + `mail.ts` 1；按前缀：`personal_assistant_*` 51 + `companion_*` 16 + `desktop_team_*` 12 + `structured_output` 1）。README 的"15/6"只覆盖早期核心子集。注：`domain.ts` 的存储域名 `'personal_assistant'` 与 `wecom.ts` 的适配器名 `'wecom'` 是字符串字面量但不是工具，勿计入。
+> ⚠️ **文档漂移**：插件 README 称"助理 15 个工具、团队 6 个工具"，实际 `src/` 注册 **84 个**（按注册点：`tools.ts` 35 + `team-tools.ts` 12 + `task-tools.ts` 7 + `member-runtime.ts` 10（按任务动态） + `computer.ts` 7 + `meeting-presentation-tools.ts` 4 + `life-tools.ts` 4 + `help-context.ts` 2 + `meeting-mail.ts` 2 + `mail.ts` 1；按前缀：`personal_assistant_*` 55 + `companion_*` 16 + `desktop_team_*` 12 + `structured_output` 1）。README 的"15/6"只覆盖早期核心子集。注：`domain.ts` 的存储域名 `'personal_assistant'` 与 `wecom.ts` 的适配器名 `'wecom'` 是字符串字面量但不是工具，勿计入。
 
 **A. 助理核心（`src/tools.ts`，35 个）**
 
@@ -511,11 +512,13 @@ dsh 插件（cordis 4，profile 根作用域单例），入口 `src/index.ts`（
 
 **G. 主动帮助（`src/help-context.ts`，2 个）**：`personal_assistant_help_candidates`（点了"好"之后列候选范围：会话目录/授权过的范围/当前窗口）/ `personal_assistant_help_choose`（选定后提交只读范围审批卡，pending 时不能读取）。
 
+**H. 生活功能（`src/life-tools.ts`，4 个，经 `surface.add('life-tools')` 接入）**：`personal_assistant_water`（8 子命令：状态/记录/撤销/统计/暂停/恢复/稍后/改配置）/ `personal_assistant_offwork`（3：投影/改配置/同步节假日）/ `personal_assistant_schedule`（5：列表/建/改/完成/删）/ `personal_assistant_memo`（8：列表/搜索/建/改/删/置顶/完成/归档）。统一转发桌面命令 `life.invoke`（origin 由桌宠判定为 ai），zod 严格入参、业务细则由桌宠存储层把关、错误经回执原样透传；桌宠离线返回结构化友好降级不抛异常；破坏性操作的审批闸门在桌宠端。
+
 ## 5. 桌宠（dsh-pet，Electron 37 壳，117 个 .ts/.tsx / 40,995 行 + 79 个测试）
 
 ### 5.1 进程与窗口结构
 
-- **单主进程 + 7 个渲染窗口**；单实例锁（`app.requestSingleInstanceLock`）、托盘、全局快捷键；舞台是透明置顶、可点击穿透的无边框窗口（几何逻辑在 `main/index.ts`）。
+- **单主进程 + 7 个渲染窗口**；单实例锁（`app.requestSingleInstanceLock`）、托盘、全局快捷键；舞台是透明置顶（floating 层，保输入法候选窗/系统菜单可浮在其上）、可点击穿透的无边框窗口（几何逻辑在 `main/index.ts`）。
 - **7 个 HTML 页面 ↔ 7 个窗口 ↔ 7 个专用 preload**（已逐一核实 `loadFile` 调用点）：
 
 | 窗口 | 页面 | 主进程模块 | preload | 设计原则 |
@@ -616,6 +619,16 @@ dsh 插件（cordis 4，profile 根作用域单例），入口 `src/index.ts`（
 | `member-management.ts`（main） | 436 | 成员管理 IPC（草稿/权限/额度/记忆，快照逐字段投影不泄扩展字段） |
 | `play-host.ts` | 217 | 播放宿主进程管理（预热/排队/回执解析；非 Windows 明确返回 null 由调用方回退） |
 | `edge-tts.ts` | 160 | edge-tts 协议（Sec-MS-GEC 令牌 5 分钟窗口、SSML 转义、音频帧剥壳收集） |
+
+**生活组（src/main/life，5 个文件；依赖注入不 import electron，可进 node --test）**
+
+| 文件 | 行 | 职责 |
+|---|---|---|
+| `life/store.ts` | 524 | WAL SQLite（node:sqlite）：四模块 CRUD、乐观 revision（旧值一律 `STALE_REVISION`）、饮水软删+撤销栈（新增/删除都入栈）、配置归一化校验 |
+| `life/service.ts` | 532 | 动作分发与快照投影：`dispatch`/`respondAlert`，破坏性操作经注入确认器（主进程 dialog）把关，`CANCELLED` 如实回执 |
+| `life/scheduler.ts` | 610 | 单 setTimeout 调度（上限 30min）+ QuietGate（专注/锁屏/会议/免打扰）+ powerMonitor resume/unlock 补偿 reconcile + 跨午夜翻日 + 幂等去重防风暴 |
+| `life/holiday-sync.ts` | 207 | 节假日联网同步：仅手动触发、8s 超时、256KB 上限、ETag 304、同年单飞、严格白名单校验，失败降级内置年表不写脏数据 |
+| `life/ipc.ts` | 48 | `life-action`/`life-alert-respond` 注册（先过 stageSender）+ `life-event` 广播接线，返回注销函数 |
 
 **src 根类型文件（7）**：`session-types.ts`（86，跨包会话契约）、`companion-types.ts`（172，跨包任务契约）、`member-types.ts`（132）、`evidence-types.ts`（44，与插件 `IntakeRequest` 同一条协议的两面，改字段两边一起改）、`voice-api-types.ts`（42）、`assistant-settings-types.ts`（57，写入上限界面/IPC 共用）、`voice-conversation.ts`（173）。
 
@@ -720,14 +733,16 @@ WPS：wps-control.ts（定位/核验/跳页） + wps-view-target.ts（状态机�
 | `audio-capture.ts` / `barge-in.ts` / `dictation.ts` / `self-speech.ts` | 631/525/367/88 | 见 §5.3 |
 | `types.d.ts` | 679 | 渲染层共享类型（SettingsPage/Residency/成员视图等） |
 
+**生活功能（life/ 子目录，12 个文件）**：`life-clock.ts`（共享秒级时钟，0 订阅/隐藏/舞台不可见停表）、`useLifeStore.ts`（外部 store 切片订阅，引用稳定+旧 serverNow 丢弃，懒单例；snapshot 动作回包即快照本体（data）不另附 snapshot 字段，dispatch 须应用 data，否则首屏永远加载中）、`quick-dock.ts` + `LifeQuickDock.tsx`（单击宠物快捷栏 6 按钮+速记浮框，命中盒 `__life_quick_dock__`/`__life_quick_popover__`；右键喝水按钮弹杯量菜单：quickAmounts 档位+自定义 100–2000ml，复用浮框容器与命中盒；右键记日程/记备忘直达详情页「全部」视图看全量，initialFilter 仅该次入口生效，导航/关闭即重置）、`LifeReminderBubble.tsx`（到点互动气泡，drink/complete/snooze10/dismiss，命中盒 `__life_reminder__`；App.tsx 无条件挂载且 chiefId 回退 cast[0]——chiefIdRef 只认团队成员 tangseng，单宠模式为 null，拿它做挂载闸门会让气泡永不出现）、`WaterView/OffWorkView/ScheduleView/MemoView.tsx`（设置中心四详情页，双栏+纯 SVG）、`life-settings-overview.ts` + `LifeSettingsRouter.tsx`（总览两列文案+路由分发）、`life.css`（零字面量颜色，全引 tokens.css）。详情 dialog 宽屏 `data-wide` + 命中盒 `__settings_detail__` 在 `PetSettingsPanel.tsx`。
+
 ### 5.8 preload 与 IPC
 
 - **7 个专用 preload**（表见 §5.1）：原则=每个窗口只暴露它需要的固定方法；**无通用 `ipcRenderer.invoke` 透传、无宿主地址、无凭据、无路径接口**；审批/工作台/文档窗口**刻意不给任何批准接口**。
 - **通道族**（主进程侧 `ipcMain.on/registerIpc` 逐条注册，preload 侧常量清单）：
-  - 舞台 `petApi`：会话（prompt/cancel/permission/model 基线）、设置（save-settings/pet-settings/residency/assistant/voice-apis）、语音（asr-begin/end、tts-*、audio-grants、wake-*）、会议（meetingChunk/start/stop/status/…）、文档（doc talk/presentation/launch）、任务与提醒（companion-tasks:*）、成员（member:*）、证据（evidence:*）、浮层与托盘。
+  - 舞台 `petApi`：会话（prompt/cancel/permission/model 基线）、设置（save-settings/pet-settings/residency/assistant/voice-apis）、语音（asr-begin/end、tts-*、audio-grants、wake-*）、会议（meetingChunk/start/stop/status/…）、文档（doc talk/presentation/launch）、任务与提醒（companion-tasks:*）、成员（member:*）、证据（evidence:*）、生活（life-action/life-alert-respond/life-event）、浮层与托盘。
   - 专用窗口各一套：`approval:*`（read/decide/close/changed）、`doc-view:*`（session/bytes/page-permit/fonts/action）、`office-view:*`、`report-workbench:*`、`companion-tasks:*`、`member-editor:*`。
-- **preload 通道字面量全清单**（grep `ipcRenderer.*'…'` 实测 88 个唯一通道名，按域分组）：
-  - 会话/舞台：`session-start` `session-get` `session-command` `chat-send` `get-state` `save-settings` `residency-state` `residency-set` `overlay-state` `stage-set-visible` `stage-set-focus` `exit-done` `context-menu` `mouse-state` `presentation-mode` `runtime-start` `runtime-stop` `team-get`
+- **preload 通道字面量全清单**（grep `ipcRenderer.*'…'` 实测 91 个唯一通道名（原 88 + 生活 3），按域分组）：
+  - 会话/舞台：`session-start` `session-get` `session-command` `chat-send` `get-state` `save-settings` `residency-state` `residency-set` `overlay-state` `stage-set-visible` `stage-set-focus` `exit-done` `context-menu` `mouse-state` `presentation-mode` `runtime-start` `runtime-stop` `team-get` `life-action` `life-alert-respond` `life-event`
   - 审批（仅审批窗口）：`approval-open` `approval-card-read` `approval-card-decide` `approval-card-close` `approval-card-changed`
   - 语音/听写/唤醒：`asr-begin` `asr-transcribe` `asr-stream-feed` `asr-stream-stop` `asr-record-fallback` `speech-local` `speech-stop` `kws-feed` `audio-sync` `audio-consumer-lost` `barge-in-detected` `barge-in-metrics` `tts-playback-receipt`
   - 会议：`meeting-start` `meeting-stop` `meeting-state` `meeting-chunk` `meeting-flush-done` `meeting-transcribe` `meeting-take-command` `meeting-track-missing` `meeting-loopback-capability` `meeting-minutes` `meeting-minutes-confirm` `meeting-speakers` `meeting-speaker-split` `meeting-speaker-merge` `meeting-todo-import`
@@ -796,7 +811,7 @@ cd dsh-pet && pnpm run typecheck
 
 ## 7. 测试覆盖地图
 
-**运行方式**（命令与约束见 §6）：插件 `node --test "tests/**/*.test.ts"`；桌宠 `node --test --experimental-test-module-mocks "tests/**/*.test.ts"`。合计 **156 个测试文件、约 2,000 个 `test()` 用例**（插件 77 文件/约 748；桌宠 79 文件/约 1,274，另 4 个文件用 `describe`+嵌套 test：`approval-policy`/`doc-panel`/`team-panel`/`meeting-minutes-voice`）。
+**运行方式**（命令与约束见 §6）：插件 `node --test "tests/**/*.test.ts"`；桌宠 `node --test --experimental-test-module-mocks "tests/**/*.test.ts"`。合计 **168 个测试文件、约 2,152 个 `test()` 用例**（插件 78 文件/约 758；桌宠 90 文件/约 1,412，另 4 个文件用 `describe`+嵌套 test：`approval-policy`/`doc-panel`/`team-panel`/`meeting-minutes-voice`）。
 
 **测试哲学**（两侧 README + 代码共同体现）：
 1. **纯逻辑下沉 `.ts`**：不沾 React/电子的规则放纯模块（`spans.ts`、`stage-layout.ts`、`group-scene.ts`、`audio.ts`、`speech.ts`、`approval-policy.ts`、`document.ts`…），`node --test` 直接跑——"越界路径被拒"这类事靠人工点一遍点不全。
@@ -805,7 +820,7 @@ cd dsh-pet && pnpm run typecheck
 4. **strip-only TS 约束**：插件测试禁 electron import、禁构造函数参数属性、相对导入必须写 `.ts` 后缀（`legacy.ts`/`time.ts` 独立成文件正因如此）。
 5. **夹具与真实资产**：`tests/fixtures/`（合成截图 ps1）、`model-resources.test.ts` 逐项核对清单 sha256 与下载脚本一致、`packaging-wiring.test.ts` 钉住打包路径解析。
 
-### 7.1 插件测试（77 文件 / 748 用例，按域，全覆盖）
+### 7.1 插件测试（78 文件 / 758 用例，按域，全覆盖）
 
 | 域 | 文件（用例数 · 代表断言） |
 |---|---|
@@ -814,6 +829,7 @@ cd dsh-pet && pnpm run typecheck
 | 活动采样（4） | `activity`26（区间删除/损坏行保留/标题撤销恢复/聚合口径）、`sampler-macos`9、`sampler-privacy`1（DSH_SAMPLE_TITLES=0 不读标题）、`retention-running`5 |
 | 日报（7） | `report-memory`58（最大组：日报×记忆联动）、`report-approval`10、`report-entries`4、`report-workbench`5、`revoke-report`1、`workbench-memory-edit`5（待批期间记忆被改→卡作废）、`data-deletion`6（六类删除各自传播、备份恢复被账本挡住） |
 | 迁移（2） | `migrate`20（旧域只读、批次幂等）、`legacy`12 |
+| 生活联动（1） | `life-tools`10（4 工具注册/子命令→life.invoke 映射/zod 拒参/离线降级/会话闸门/注册失败回滚） |
 | 记忆/资料/事项（5） | `memory-cas`11（乐观锁改写）、`memory-tidy`6、`materials-evidence`6、`work-items-project-memory`9（来源查不到整批拒绝、direct 需直接证据）、`evidence-intake`7（空正文拒收、默认不发模型） |
 | 团队/成员/任务/提醒（18） | `member-directory`25、`member-runtime`21、`team-reliability`18、`team-roster`15、`team-side-effect`12、`team-stream`7、`team-tools`6（点名失败拒绝、批准 id 不进上下文）、`team-mode-tool`6、`team-ledger`5、`companion-runtime`10（提醒全流程一账本、人工待办模型不能执行）、`companion-runtime-availability`8（写锁停线不重放）、`companion-settings-runtime`4、`member-assistant`6、`member-management`4、`member-memory`4、`member-quota-workflow`3、`scheduler`4、`reminder-chat-response`6 |
 | 渠道/企微（4） | `channel-reliability`22（重启不重放、unknown 不二次回复）、`channel-agent-settings`12（预算门禁与分片计量）、`channels`7（白名单/配对/陌生人忽略）、`wecom-reliability`6（回执未知不转主动发送） |
@@ -822,7 +838,7 @@ cd dsh-pet && pnpm run typecheck
 | 帮助/主动（5） | `help-task`19（提案/验证/复核/unknown 阻塞）、`proactive`12（判定顺序）、`help-context`4、`proactive-help`7、`skill-candidates`1 |
 | 装配/设置/杂项（4） | `assistant-settings`21（密文不回显、STALE_REVISION、事务回滚）、`session-mirror`17（只投影真人输入）、`plugin-load`8、`pet-dir`7 |
 
-### 7.2 桌宠测试（79 文件 / 1,274 用例，按域，全覆盖）
+### 7.2 桌宠测试（90 文件 / 1,412 用例，按域，全覆盖）
 
 | 域 | 文件（用例数 · 代表断言） |
 |---|---|
@@ -834,6 +850,7 @@ cd dsh-pet && pnpm run typecheck
 | 窗口/审批/设置（9） | `first-run`19（数据去向逐项列出）、`evidence-intake`9（确认框预览正文原文）、`report-workbench-window`9（IPC 只认登记窗口、**无批准通道**）、`companion-task-window`8、`assistant-settings`12、`assistant-settings-ui`5、`first-run-service`10、`approval-meeting-mail.e2e`2、`approval-policy`（describe：riskOf 认不出一律往高判） |
 | 渲染层（16） | `group-scene`71（空闲才开演、五人只开黑、全员干活不开演）、`stage`56（状态优先级、缺席即空闲）、`member-management`26、`runtime-status`18（连接状态各自对应一种语气）、`pet-interaction`17、`pet-sprite-fallback`10（视频降级）、`overlay-state`11（四方向放不下选溢出最少）、`member-management-ui`11、`assets`8（帧缓存）、`pet-behavior-timers`8（台词变化不重置生活计时）、`scene-clock`7（单时钟+退订幂等）、`self-speech`（已计语音域）、`member-editor-ui`4、`use-session-errors`5（迟到旧快照不清新错误）、`proactive-ui`3（固定文案）、`chat-overlay-model`1、`team-panel`（describe：十个状态标签不漏） |
 | 宿主/资源/平台（4） | `runtime-launch`73（打包路径/环境变量契约）、`model-resources`29（清单 sha256 三方一致）、`platform`24（三平台能力如实返回）、`packaging-wiring`9（解包路径钉死） |
+| 生活功能（11，共 137 用例） | `cn-holidays`+`life-calc`（法定假日/调休补班、4 种工作日模式、午休扣除、发薪日跨月/2 月钳位、DND 顺延、5 种重复规则）、`life-sqlite-store`6（**乐观锁 STALE_REVISION 拒绝、文件级关闭重开持久化**、软删撤销栈）、`life-store`10（渲染层切片 store 引用稳定/乱序防护、**真实 snapshot 回包 {ok,data} 落地**）、`life-scheduler`（单定时器/QuietGate/休眠 reconcile 合并/跨午夜/回执）、`holiday-sync`（超时/超限/畸形拒收/ETag 304/单飞/离线兜底）、`life-service`（服务闭环，内存库）、`life-ipc`（stageSender 把关）、`life-clock`8（0 订阅停表）、`quick-dock`9（视口防溢出、自定义杯量 100–2000 整数校验）、`life-settings-overview`6（总览文案逐字） |
 
 > 说明：`self-speech` 在语音域计入，上表渲染层行不再重复计数；4 个 `describe` 风格文件（`approval-policy`/`doc-panel`/`team-panel`/`meeting-minutes-voice`）的嵌套 `test()` 已计入总数。
 

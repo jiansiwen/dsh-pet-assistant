@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { SessionCommand, SessionResult, SessionUpdate } from '../session-types.js'
 import type { SettingsPage } from '../renderer/types.js'
 import type { Box } from '../renderer/stage-layout.js'
+import type { LifeAction, LifeActionResult, LifeAlert, LifeAlertActionId, LifeEvent } from '../shared/life-types.ts'
 import type { VoiceApiInput, VoiceApiKind, VoiceApiResult } from '../voice-api-types.js'
 import type { AssistantSettingsResult, AssistantSettingsSection } from '../assistant-settings-types.js'
 import type { OwnerMemoriesResult } from '../main/assistant-settings.js'
@@ -61,6 +62,10 @@ function listen<T>(channel: string, callback: (payload: T) => void): () => void 
 
 contextBridge.exposeInMainWorld('petApi', {
   getState: (includeOperations = false) => ipcRenderer.invoke('get-state', includeOperations) as Promise<PetState>,
+  lifeAction: (action: LifeAction) => ipcRenderer.invoke('life-action', action) as Promise<LifeActionResult>,
+  lifeAlertRespond: (id: string, action: LifeAlertActionId, payload?: { amountMl?: number }) =>
+    ipcRenderer.invoke('life-alert-respond', id, action, payload) as Promise<LifeActionResult<LifeAlert | null>>,
+  onLifeEvent: (callback: (event: LifeEvent) => void) => listen('life-event', callback),
   getSession: (beforeSeq?: number, bindingId?: string) => ipcRenderer.invoke('session-get', beforeSeq, bindingId) as Promise<SessionResult>,
   sessionCommand: (command: SessionCommand) => ipcRenderer.invoke('session-command', command) as Promise<SessionResult>,
   startSession: () => ipcRenderer.invoke('session-start') as Promise<SessionResult & { outcome?: string }>,

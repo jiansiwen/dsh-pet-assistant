@@ -200,6 +200,11 @@
   border-radius: var(--r-panel);
   box-shadow: 0 16px 40px rgba(22, 22, 26, .24);
 }
+/* 生活四页是双栏布局，详情弹窗加宽；其余详情页保持原尺寸。 */
+.pet-management .management-detail[data-wide] {
+  width: min(980px, calc(100vw - 64px));
+  max-height: min(760px, calc(100vh - 68px));
+}
 .management-detail::backdrop { background: transparent; }
 .management-detail .management-header { position: sticky; top: 0; z-index: 1; background: var(--paper-raised); }
 .management-detail-body { padding: var(--s-4); }
