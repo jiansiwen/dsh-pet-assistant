@@ -42,15 +42,16 @@ import {
   allNoteTags, filterNotes, formatNoteTime, noteDisplayTitle, parseNoteTags, parseNotes,
   type NoteRow, type NotesSnapshot,
 } from './notes-view.ts'
+import { attachNativeSessionNavigation, type NavigationClientContext } from './native-session-navigation.ts'
 
 const PANEL_ID = 'personal-assistant'
 
-interface ClientContext {
+interface ClientContext extends NavigationClientContext {
   slots: {
     inject(name: string, callback: () => () => void): unknown
     register(options: Record<string, unknown>, component: unknown): () => void
   }
-  uiSession?: { current?: { getSnapshot(): { key?: string } | undefined } }
+  uiSession?: NavigationClientContext['uiSession'] & { current?: { getSnapshot(): { key?: string } | undefined } }
   remote?: {
     commands?: {
       execute(sessionId: string, line: string, attachments?: unknown[]): Promise<{
@@ -2020,6 +2021,7 @@ function ConfigFormPanel({ ctx, title, description, fields, command, validate, p
 }
 
 export function apply(ctx: ClientContext): void {
+  attachNativeSessionNavigation(ctx)
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,

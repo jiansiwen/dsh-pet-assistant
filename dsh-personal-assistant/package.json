@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Personal computer assistant plugin for DeepSeek Harness: tracks daily computer activity, answers what the user did today, and generates daily reports with long-term preference memory",
   "type": "module",
-  "main": "dist/index-1219114508.js",
+  "main": "dist/index-1230093137.js",
   "license": "MIT",
   "engines": {
     "node": ">=22"
@@ -29,7 +29,8 @@
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-client-ui-sidebar"
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   },
@@ -67,8 +68,8 @@
     "zod": "4.6.6"
   },
   "exports": {
-    ".": "./dist/index-1219114508.js",
-    "./client": "./dist/client.js",
+    ".": "./dist/index-1230093137.js",
+    "./client": "./dist/client-native-1227131449.js",
     "./package.json": "./package.json"
   },
   "dependencies": {

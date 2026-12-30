@@ -11,6 +11,36 @@ import type { MemberRuntime } from '../src/member-runtime.ts'
 const draft = { displayName: '测试专员', description: '分析用户给出的文本', persona: '简短准确', skinId: 'panda', enabled: true,
   provider: '', model: '', maxTokens: 1024, capabilities: [], allowedTools: [], dailyTokenLimit: 5000, totalTokenLimit: 20000, thresholdPercent: 80, timezone: 'Asia/Shanghai' }
 
+test('打开原生备课只接收主人所选文档，不允许通过桥指定对话或提交正文', async t => {
+  const store = new TeamStore(':memory:')
+  const input = { docKey: 'D:\\test\\备课.pptx', bindingId: 'trusted-binding', assistantId: 'reader' }
+  const prepared: unknown[] = []
+  const navigated: unknown[] = []
+  let reachable = true
+  const memberRuntime = { openNativeDocument: async (target: unknown, parent: unknown, member: unknown) => {
+    prepared.push([target, parent, member])
+    return { sessionId: 'member-document-original' }
+  } } as unknown as MemberRuntime
+  const service = new MemberManagement({ directory: store.directory, runtime: memberRuntime, memories: {} as never,
+    enabled: () => true, setMode: async () => {}, defaultModel: () => null, changed: () => {},
+    openNativeDocumentView: async (id, binding) => { navigated.push([id, binding]); return reachable } })
+  const runtime = new CompanionTaskRuntime(store, new ApprovalService(store, { ttlMs: 60_000, runtimeEpoch: 'test' }), { epoch: 'test' })
+  runtime.attachMemberManagement(service)
+  t.after(async () => { await runtime.dispose(); store.close() })
+  const route = '/companion/v1/members/doc-open-native'
+  for (const subject of ['client', 'executor'] as const) assert.equal((await runtime.request('POST', route, input, subject)).status, 403)
+  assert.equal((await runtime.request('POST', route, { ...input, text: '不走此接口发送' }, 'owner')).status, 422)
+  assert.equal((await runtime.request('POST', route, { ...input, sessionId: 'other' }, 'owner')).status, 422)
+  assert.equal(prepared.length, 0)
+  assert.deepEqual((await runtime.request('POST', route, input, 'owner')).body,
+    { ok: true, sessionId: 'member-document-original', opened: true })
+  assert.deepEqual(prepared, [[{ path: input.docKey, bindingId: input.bindingId }, undefined, input.assistantId]])
+  assert.deepEqual(navigated, [['member-document-original', input.bindingId]])
+  reachable = false
+  assert.deepEqual((await runtime.request('POST', route, input, 'owner')).body,
+    { ok: true, sessionId: 'member-document-original', opened: false }, '没有客户端确认，不谎称已切到 DSH')
+})
+
 test('待核查邮件通知进入成员快照；通知查询失败不阻塞成员管理', t => {
   const store = new TeamStore(':memory:')
   t.after(() => store.close())

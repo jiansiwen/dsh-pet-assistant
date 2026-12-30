@@ -17,7 +17,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 // 用 legacy 构建：现代构建依赖 Uint8Array.prototype.toHex 等较新的内建，Electron 37（Chromium 138）尚未提供。
 // 与解析线程（doc-pdf-worker.ts）同一构建、同一版本，文字层拼接结果也因此一致。
-import { getDocument, InvalidPDFException, PasswordException, Util, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { getDocument, InvalidPDFException, OPS, PasswordException, Util, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 // @ts-expect-error pdf.js 未给 worker 入口提供类型声明；这里只取其 WorkerMessageHandler 在本线程运行。
 import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs'
 import {
@@ -32,6 +32,8 @@ import {
   type PresenterStatus,
 } from '../main/doc-presenter.js'
 import type { DocViewApi, DocViewCommand } from '../preload/doc-view.js'
+import type { PresentationQaCommand } from '../shared/presentation-qa.ts'
+import { PresentationQaButton, PresentationQaPanel, presentationQaView } from './PresentationQa.tsx'
 import { followScrollTop } from './doc-view-follow.js'
 import './doc-view.css'
 
@@ -46,6 +48,7 @@ declare global {
 
 const api = window.docView
 
+/** 高亮使用页内比例，与画布分辨率、双栏宽度分开。 */
 interface Rect { left: number; top: number; width: number; height: number }
 
 interface PageSize {
@@ -57,7 +60,7 @@ interface PageSize {
 interface TextLayer {
   readonly runs: readonly PdfTextRun[]
   readonly joined: ReturnType<typeof joinTextRuns>
-  readonly viewport: { readonly scale: number; readonly transform: readonly number[] }
+  readonly viewport: { readonly scale: number; readonly width: number; readonly height: number; readonly transform: readonly number[] }
   readonly textMatch: boolean | null
 }
 
@@ -71,6 +74,32 @@ interface AnchorView {
 function shortFingerprint(fingerprint: string): string {
   const [size, hash] = fingerprint.split(':')
   return hash ? `${size}:${hash.slice(0, 12)}…` : fingerprint
+}
+
+/** 配图至少占这么大才值得讲；整页铺满的是扫描件或底图。 */
+const FIGURE_MIN = 0.06
+const FIGURE_MAX = 0.92
+/** 一份文档最多备这么多页图，免得几百页的图册在后台画个没完。 */
+const MAX_FIGURE_PAGES = 60
+const MAX_PAGE_SCALE = 3
+
+/** 页面上最大一张图占整页的比例：沿绘制指令累计变换矩阵，图片在单位正方形里画。 */
+async function largestFigure(page: PDFPageProxy): Promise<number> {
+  const list = await page.getOperatorList()
+  const view = page.getViewport({ scale: 1 })
+  const saved: number[][] = []
+  let matrix = [1, 0, 0, 1, 0, 0]
+  let largest = 0
+  for (let index = 0; index < list.fnArray.length; index++) {
+    const op = list.fnArray[index]
+    if (op === OPS.save) saved.push(matrix)
+    else if (op === OPS.restore) matrix = saved.pop() ?? matrix
+    else if (op === OPS.transform) matrix = Util.transform(matrix, Array.from(list.argsArray[index] as ArrayLike<number>)) as number[]
+    else if (op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject) {
+      largest = Math.max(largest, Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]) / (view.width * view.height))
+    }
+  }
+  return largest
 }
 
 /** pdf.js 的二进制资源出口：只经令牌向主进程要随包 CMap 与标准字体，不发任何请求。 */
@@ -94,6 +123,8 @@ function App() {
   const [displayPage, setDisplayPage] = useState(1)
   const [pageInput, setPageInput] = useState('')
   const [loading, setLoading] = useState(true)
+  const [qaUpdate, setQaUpdate] = useState<PresentationQaCommand | null>(null)
+  const qaView = presentationQaView(descriptor, qaUpdate, api.qaAction)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const sheetRefs = useRef(new Map<number, HTMLDivElement>())
   const canvasRefs = useRef(new Map<number, HTMLCanvasElement>())
@@ -144,9 +175,10 @@ function App() {
     return layer.runs.flatMap((run, index) => {
       const span = layer.joined.spans[index]
       if (!span || span.end <= start || span.start >= end) return []
-      const tx = Util.transform(layer.viewport.transform as number[], run.transform as number[])
+      const { scale, transform, width, height: pageHeight } = layer.viewport
+      const tx = Util.transform(transform as number[], run.transform as number[])
       const height = Math.hypot(tx[2], tx[3])
-      return [{ left: tx[4], top: tx[5] - height, width: run.width * layer.viewport.scale, height }]
+      return [{ left: tx[4] / width, top: (tx[5] - height) / pageHeight, width: run.width * scale / width, height: height / pageHeight }]
     })
   }, [])
 
@@ -164,16 +196,14 @@ function App() {
       const pdfPage = await pdf.getPage(page)
       try {
         const canvas = canvasRefs.current.get(page)
-        const stage = stageRef.current
-        if (!canvas || !stage || descriptorRef.current !== desc) return
+        if (!canvas || descriptorRef.current !== desc) return
         const base = pdfPage.getViewport({ scale: 1 })
-        const scale = Math.max(0.3, Math.min(3, (stage.clientWidth - 44) / base.width))
+        // 按整窗宽度画一份画布；开合问答只改显示尺寸，不重新申请页许可或重画。
+        const scale = Math.max(0.3, Math.min(MAX_PAGE_SCALE, window.innerWidth / base.width))
         const viewport = pdfPage.getViewport({ scale })
         const ratio = window.devicePixelRatio || 1
         canvas.width = Math.floor(viewport.width * ratio)
         canvas.height = Math.floor(viewport.height * ratio)
-        canvas.style.width = `${Math.floor(viewport.width)}px`
-        canvas.style.height = `${Math.floor(viewport.height)}px`
         const context = canvas.getContext('2d')
         if (!context) throw new Error('无法创建画布')
         const renderTask = pdfPage.render({
@@ -220,10 +250,11 @@ function App() {
     const sheet = sheetRefs.current.get(page)
     if (!stage || !sheet) return
     const stageTop = stage.getBoundingClientRect().top
-    const pageTop = sheet.getBoundingClientRect().top - stageTop + stage.scrollTop
-    const blockTop = pageTop + (rects[0]?.top ?? 0)
+    const box = sheet.getBoundingClientRect()
+    const pageTop = box.top - stageTop + stage.scrollTop
+    const blockTop = pageTop + (rects[0]?.top ?? 0) * box.height
     const last = rects[rects.length - 1]
-    const blockHeight = last === undefined ? Math.min(sheet.offsetHeight, stage.clientHeight) : last.top + last.height - rects[0]!.top
+    const blockHeight = last === undefined ? Math.min(box.height, stage.clientHeight) : (last.top + last.height - rects[0]!.top) * box.height
     const pageChanged = lastFollowPage.current !== page
     const target = followScrollTop({
       blockTop, blockHeight, pageTop,
@@ -235,6 +266,30 @@ function App() {
     lastFollowPage.current = page
     if (target === null) return
     try { stage.scrollTo({ top: target, behavior: 'smooth' }) } catch { stage.scrollTop = target }
+  }, [])
+
+  /** 后台把有配图的页画成小图交给主进程备课；从开讲那一页往后找。失败不影响阅读。 */
+  const collectFigures = useCallback(async (desc: DocViewDescriptor, pdf: PDFDocumentProxy, seq: number): Promise<void> => {
+    let sent = 0
+    for (let step = 0; step < pdf.numPages && sent < MAX_FIGURE_PAGES; step++) {
+      const number = (desc.startPage - 1 + step) % pdf.numPages + 1
+      if (seq !== loadSeq.current || !desc.token) return
+      try {
+        const page = await pdf.getPage(number)
+        const share = await largestFigure(page)
+        if (share < FIGURE_MIN || share > FIGURE_MAX) continue
+        const viewport = page.getViewport({ scale: 1280 / page.getViewport({ scale: 1 }).width })
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.floor(viewport.width)
+        canvas.height = Math.floor(viewport.height)
+        // 按打印方式画：默认方式跟着屏幕刷新走，阅读窗口被挡住或最小化时会一直停着。
+        await page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport, intent: 'print' }).promise
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82))
+        if (blob === null || seq !== loadSeq.current) continue
+        api.figure(desc.token, number, new Uint8Array(await blob.arrayBuffer()))
+        sent += 1
+      } catch { /* 这一页取不到图就算了，讲解照常 */ }
+    }
   }, [])
 
   const goToAnchor = useCallback(async (anchor: DocAnchor, highlight: boolean): Promise<void> => {
@@ -321,20 +376,19 @@ function App() {
         先把每页的尺寸量出来再排座位：连续滚动下如果页高是猜的，渲染完成时会整页跳动。
         量尺寸只读页面元数据，不显示任何内容，也不需要页许可。
       */
-      const width = Math.max(320, (stageRef.current?.clientWidth ?? 900) - 44)
       const pageSizes: PageSize[] = []
       for (let page = 1; page <= pdf.numPages; page++) {
         const pdfPage = await pdf.getPage(page)
         try {
           const base = pdfPage.getViewport({ scale: 1 })
-          const scale = Math.max(0.3, Math.min(3, width / base.width))
-          pageSizes.push({ page, width: Math.floor(base.width * scale), height: Math.floor(base.height * scale) })
+          pageSizes.push({ page, width: base.width, height: base.height })
         } finally { pdfPage.cleanup() }
         if (seq !== loadSeq.current) return
       }
       sizesRef.current = pageSizes
       setSizes(pageSizes)
       setLoading(false)
+      void collectFigures(desc, pdf, seq)
       const goto = desc.lastGoto
       // 量页期间可能已经有新的 goto 进来：保留它，别用开讲起点覆盖用户的当前位置。
       if (pendingStart.current === null) {
@@ -350,7 +404,7 @@ function App() {
       else drop({ code: 'invalid', message: `PDF 无法加载：${error instanceof Error ? error.message : String(error)}` })
       api.report(desc.token, { kind: 'error', message: 'PDF 在阅读视图中无法加载' })
     }
-  }, [drop])
+  }, [collectFigures, drop])
 
   // 布局排好后再定位起点：此时 sheet 元素已经存在，量出来的位置才准。
   useEffect(() => {
@@ -365,25 +419,64 @@ function App() {
     })()
   }, [sizes, goToAnchor, renderPage])
 
-  /** 滚动只更新页码与预渲染相邻页；不向主进程报告"用户翻页"，自动跟随继续有效。 */
+  const pageAtCenter = useCallback((center: number): number => {
+    let page = 1
+    for (const size of sizesRef.current) {
+      const element = sheetRefs.current.get(size.page)
+      if (!element) continue
+      if (element.getBoundingClientRect().top > center) break
+      page = size.page
+    }
+    return page
+  }, [])
+
+  // 窄栏里可能同屏显示多页，不只预渲染当前页的两个邻居。
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || sizes.length === 0) return
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) void renderPage(Number(entry.target.getAttribute('data-rendered-page')))
+      }
+    }, { root: stage, rootMargin: '128px 0px' })
+    for (const sheet of sheetRefs.current.values()) observer.observe(sheet)
+    return () => observer.disconnect()
+  }, [renderPage, sizes])
+
+  /** 滚动只更新页码；不向主进程报告"用户翻页"，自动跟随继续有效。 */
   const onScroll = useCallback(() => {
     if (scrollRaf.current) return
     scrollRaf.current = window.requestAnimationFrame(() => {
       scrollRaf.current = 0
       const stage = stageRef.current
       if (!stage || sizesRef.current.length === 0) return
-      const stageTop = stage.getBoundingClientRect().top
-      const mid = stage.scrollTop + stage.clientHeight / 2
-      let page = 1
-      for (const size of sizesRef.current) {
-        const element = sheetRefs.current.get(size.page)
-        if (!element) continue
-        if (element.getBoundingClientRect().top - stageTop + stage.scrollTop <= mid) page = size.page
-      }
+      const page = pageAtCenter(stage.getBoundingClientRect().top + stage.clientHeight / 2)
       if (page !== displayPageRef.current) setDisplay(page)
-      for (const next of [page - 1, page, page + 1]) void renderPage(next)
     })
-  }, [renderPage, setDisplay])
+  }, [pageAtCenter, setDisplay])
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    let width = 0
+    const observer = new ResizeObserver(([entry]) => {
+      const next = entry?.contentRect.width
+      if (!next || next === width) return
+      // 页宽还没改：记住视口中心在同一物理页的相对位置，再按新宽度放回。
+      const center = stage.getBoundingClientRect().top + stage.clientHeight / 2
+      const sheet = stage.scrollTop > 0 ? sheetRefs.current.get(pageAtCenter(center)) : undefined
+      const old = sheet?.getBoundingClientRect()
+      width = next
+      stage.style.setProperty('--dv-page-width', `${width}px`)
+      if (sheet && old?.height) {
+        const offset = Math.max(0, Math.min(1, (center - old.top) / old.height))
+        const resized = sheet.getBoundingClientRect()
+        stage.scrollTop += resized.top + offset * resized.height - center
+      }
+    })
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [pageAtCenter])
 
   /** 显式跳页（按钮 / 键盘 / 输入）：这是"我要离开讲解位置"，按原协议如实上报。 */
   const flip = useCallback((page: number) => {
@@ -405,9 +498,10 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (sizesRef.current.length === 0 || (event.target as HTMLElement | null)?.tagName === 'INPUT') return
-      if (event.key === 'ArrowRight' || event.key === 'PageDown') flip(displayPageRef.current + 1)
-      if (event.key === 'ArrowLeft' || event.key === 'PageUp') flip(displayPageRef.current - 1)
+      if (event.defaultPrevented || sizesRef.current.length === 0 || (event.target instanceof Element && event.target.closest('input,.pqa-panel'))) return
+      const delta = event.key === 'ArrowRight' || event.key === 'PageDown' ? 1
+        : event.key === 'ArrowLeft' || event.key === 'PageUp' ? -1 : 0
+      if (delta !== 0) { event.preventDefault(); flip(displayPageRef.current + delta) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -419,10 +513,11 @@ function App() {
   const goToRef = useRef(goToAnchor)
   goToRef.current = goToAnchor
   useEffect(() => {
-    const offSession = api.onSessionChanged(() => { void loadRef.current() })
+    const offSession = api.onSessionChanged(() => { setDescriptor(null); void loadRef.current() })
     const offCommand = api.onCommand((command: DocViewCommand) => {
       if (command.type === 'status') setStatus(command.status)
       else if (command.type === 'goto') void goToRef.current(command.anchor, command.highlight)
+      else if (command.type === 'qa') setQaUpdate(command)
       // 令牌作废：已加载的文档整份丢掉，显示主进程给出的具体原因（文件变化 / 授权撤销）。
       else if (command.type === 'invalidated') drop({ ...command.problem, message: `${command.problem.message}；已丢弃页面数据` })
     })
@@ -453,58 +548,64 @@ function App() {
             {total === 0 ? '—' : `第 ${displayPage} / ${total} 页（物理页）· 连续滚动`}
           </span>
           <button type="button" disabled={total === 0 || displayPage >= total} onClick={() => flip(displayPage + 1)} aria-label="下一页">›</button>
+          {qaView && <PresentationQaButton key={qaView.key} view={qaView} />}
         </div>
       </header>
 
-      <div className="dv-meta">
-        <span title={descriptor?.fingerprint ?? ''}>指纹 {descriptor ? shortFingerprint(descriptor.fingerprint) : '—'}</span>
-        <span data-testid="anchor-label">讲解位置：{describeAnchor(status?.narration ?? null)}</span>
-        {anchorView?.highlight === 'text' && <span className="dv-note">高亮为文字层片段，非逐字</span>}
-        {anchorView?.textMatch === false && <span className="dv-warn">本页文字层与解析结果不一致，只按页定位</span>}
-      </div>
+      <div className="reader-workspace">
+        <div className="reader-document">
+          <div className="dv-meta">
+            <span title={descriptor?.fingerprint ?? ''}>指纹 {descriptor ? shortFingerprint(descriptor.fingerprint) : '—'}</span>
+            <span data-testid="anchor-label">讲解位置：{describeAnchor(status?.narration ?? null)}</span>
+            {anchorView?.highlight === 'text' && <span className="dv-note">高亮为文字层片段，非逐字</span>}
+            {anchorView?.textMatch === false && <span className="dv-warn">本页文字层与解析结果不一致，只按页定位</span>}
+          </div>
 
-      {status && <div className={`dv-status dv-status-${status.mode}`} data-testid="status-label">{describeStatus(status)}</div>}
-      {scanned && <div className="dv-status dv-status-scanned">扫描件 / 无文字层：仅按页显示与定位，未做 OCR，不提取正文</div>}
+          {status && <div className={`dv-status dv-status-${status.mode}`} data-testid="status-label">{describeStatus(status)}</div>}
+          {scanned && <div className="dv-status dv-status-scanned">扫描件 / 无文字层：仅按页显示与定位，未做 OCR，不提取正文</div>}
 
-      {detached && token && (
-        <div className="dv-detached" role="alert">
-          <span>你翻到了第 {displayPage} 页，页面不再自动跟随讲解。</span>
-          <button type="button" onClick={() => api.report(token, { kind: 'return' })}>回到讲解位置</button>
-          <button type="button" onClick={() => api.report(token, { kind: 'from-here', page: displayPage })}>从此处讲</button>
-        </div>
-      )}
+          {detached && token && (
+            <div className="dv-detached" role="alert">
+              <span>你翻到了第 {displayPage} 页，页面不再自动跟随讲解。</span>
+              <button type="button" onClick={() => api.report(token, { kind: 'return' })}>回到讲解位置</button>
+              <button type="button" onClick={() => api.report(token, { kind: 'from-here', page: displayPage })}>从此处讲</button>
+            </div>
+          )}
 
-      {failure && <div className="dv-failure" role="alert" data-testid="failure" data-code={failure.code}>{failure.message}</div>}
-      {loading && !failure && <div className="dv-loading">正在加载…</div>}
+          {failure && <div className="dv-failure" role="alert" data-testid="failure" data-code={failure.code}>{failure.message}</div>}
+          {loading && !failure && <div className="dv-loading">正在加载…</div>}
 
-      <div className="dv-stage" ref={stageRef} onScroll={onScroll}>
-        <div className="dv-pages">
-          {sizes.map(size => {
-            const current = anchorView?.page === size.page
-            return (
-              <div
-                key={size.page}
-                ref={element => { if (element) sheetRefs.current.set(size.page, element); else sheetRefs.current.delete(size.page) }}
-                className={`dv-sheet${current && anchorView?.highlight === 'page' ? ' dv-sheet-current' : ''}`}
-                data-testid="sheet"
-                data-rendered-page={size.page}
-                data-text-match={current && anchorView?.textMatch !== null ? (anchorView.textMatch ? '1' : '0') : ''}
-                data-highlight={current ? anchorView?.highlight ?? 'none' : 'none'}
-                style={{ width: size.width, height: size.height }}
-              >
-                <canvas ref={element => { if (element) canvasRefs.current.set(size.page, element); else canvasRefs.current.delete(size.page) }} />
-                {!renderedPages.has(size.page) && <div className="dv-sheet-placeholder">第 {size.page} 页</div>}
-                {current && anchorView?.rects.map((rect, index) => (
+          <div className="dv-stage" ref={stageRef} onScroll={onScroll}>
+            <div className="dv-pages">
+              {sizes.map(size => {
+                const current = anchorView?.page === size.page
+                return (
                   <div
-                    key={index}
-                    className="dv-mark"
-                    style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
-                  />
-                ))}
-              </div>
-            )
-          })}
+                    key={size.page}
+                    ref={element => { if (element) sheetRefs.current.set(size.page, element); else sheetRefs.current.delete(size.page) }}
+                    className={`dv-sheet${current && anchorView?.highlight === 'page' ? ' dv-sheet-current' : ''}`}
+                    data-testid="sheet"
+                    data-rendered-page={size.page}
+                    data-text-match={current && anchorView?.textMatch !== null ? (anchorView.textMatch ? '1' : '0') : ''}
+                    data-highlight={current ? anchorView?.highlight ?? 'none' : 'none'}
+                    style={{ width: `min(var(--dv-page-width, 100%), ${size.width * MAX_PAGE_SCALE}px)`, aspectRatio: `${size.width} / ${size.height}` }}
+                  >
+                    <canvas ref={element => { if (element) canvasRefs.current.set(size.page, element); else canvasRefs.current.delete(size.page) }} />
+                    {!renderedPages.has(size.page) && <div className="dv-sheet-placeholder">第 {size.page} 页</div>}
+                    {current && anchorView?.rects.map((rect, index) => (
+                      <div
+                        key={index}
+                        className="dv-mark"
+                        style={{ left: `${rect.left * 100}%`, top: `${rect.top * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` }}
+                      />
+                    ))}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
         </div>
+        {qaView && <PresentationQaPanel key={qaView.key} view={qaView} />}
       </div>
     </div>
   )

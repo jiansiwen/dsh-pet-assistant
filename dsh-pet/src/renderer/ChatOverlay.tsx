@@ -61,6 +61,8 @@ interface Props {
   readOnly?: boolean
   /** 只读模式下底部的提示语；不传则用默认成员进度说明。 */
   readOnlyNote?: string
+  /** 可编辑的演讲问答。沿用同一个输入框，不显示这场讲解无权修改的宿主模型/权限。 */
+  presentationQuestion?: boolean
 }
 
 /** 停止按钮的语义提示：两种停止分开写清楚，界面不替用户猜它会停掉谁。 */
@@ -211,6 +213,7 @@ export default function ChatOverlay(props: Props) {
     return () => window.clearTimeout(timer)
   }, [stopNote])
   const status = props.readOnly ? (running ? '正在处理' : '已完成（只读）')
+    : props.presentationQuestion ? (running || props.sending ? '正在回复' : '可提问')
     : session?.status === 'disconnected' ? '连接已断开' : session?.status === 'waiting' ? '等待处理'
       : running ? '正在回复' : session?.sessionId ? '会话已同步' : '尚未连接'
   const models = session?.models ?? []
@@ -244,8 +247,9 @@ export default function ChatOverlay(props: Props) {
           演示隐私模式：已隐藏 {hiddenCount} 条此前的内容
         </div>}
         {!visibleEntries.length && <div className="hud-empty">
-          <span>{hiddenCount > 0 ? '历史已隐藏' : '和宠物聊聊'}</span>
-          <p>{hiddenCount > 0 ? '关闭演示隐私模式后恢复显示。' : session?.sessionId ? '这里与原生 dsh 共享同一段会话。' : '在 dsh 会话中召唤宠物，即可在这里继续对话。'}</p>
+          <span>{hiddenCount > 0 ? '历史已隐藏' : props.presentationQuestion ? '向讲解人提问' : '和宠物聊聊'}</span>
+          <p>{hiddenCount > 0 ? '关闭演示隐私模式后恢复显示。' : props.presentationQuestion ? '直接打字，问题只发给本场讲解人。'
+            : session?.sessionId ? '这里与原生 dsh 共享同一段会话。' : '在 dsh 会话中召唤宠物，即可在这里继续对话。'}</p>
         </div>}
         {visibleEntries.map(entry => <Entry key={entry.id} entry={entry} />)}
         {/* 临时逐字尾：只画在权威条目之后。上游一旦提交权威条目，`liveTurn` 立刻变 null，
@@ -279,14 +283,16 @@ export default function ChatOverlay(props: Props) {
       ) : (
       <div className="hud-composer">
         <textarea ref={inputRef} value={input} onChange={event => setInput(event.target.value)} rows={2}
-          aria-label="会话输入" placeholder={props.listening ? '正在聆听…' : '输入消息，Enter 发送'}
+          aria-label={props.presentationQuestion ? '讲解提问' : '会话输入'} maxLength={props.presentationQuestion ? 8_000 : undefined}
+          placeholder={props.presentationQuestion ? '输入问题，Enter 发送' : props.listening ? '正在聆听…' : '输入消息，Enter 发送'}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault()
-              onSend()
+              if (!props.presentationQuestion || (!props.sending && !running && input.trim() && session?.capabilities.prompt)) onSend()
             }
           }} />
         <div className="hud-toolbar">
+          {!props.presentationQuestion && <>
           <button type="button" className={`hud-icon${props.listening ? ' recording' : ''}`} onClick={props.onListen}
             disabled={props.sending} aria-label={props.listening ? '结束语音输入' : '语音输入'} title="语音输入">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
@@ -314,8 +320,10 @@ export default function ChatOverlay(props: Props) {
           {running && <button type="button" className="hud-send" aria-label="停止生成"
             title={STOP_HINT}
             disabled={!session?.capabilities.cancel || changing} onClick={() => void stop()}>■</button>}
-          {(!running || input.trim()) && <button type="button" className="hud-send" aria-label={running ? '加入消息队列' : '发送消息'}
-            disabled={props.sending || !input.trim() || !session?.capabilities.prompt} onClick={onSend}>↑</button>}
+          </>}
+          {(props.presentationQuestion || !running || input.trim()) && <button type="button" className="hud-send"
+            aria-label={props.presentationQuestion ? '发送问题' : running ? '加入消息队列' : '发送消息'}
+            disabled={props.sending || (props.presentationQuestion && running) || !input.trim() || !session?.capabilities.prompt} onClick={onSend}>↑</button>}
         </div>
       </div>
       )}

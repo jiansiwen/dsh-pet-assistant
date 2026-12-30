@@ -173,7 +173,7 @@ contextBridge.exposeInMainWorld('petApi', {
       error?: string
     }>,
   /** 让角色闭嘴：掐掉当前这句并丢掉排队的那些。 */
-  stopSpeech: (preserveAutoResume?: boolean) => ipcRenderer.send('speech-stop', preserveAutoResume === true),
+  stopSpeech: (preserveAutoResume?: boolean, rest?: boolean) => ipcRenderer.send('speech-stop', preserveAutoResume === true, rest === true),
   /** 只在本机念一句（不进会话、不调模型）。用于"又只喊了一句名字"的本地应答。 */
   speakLocal: (text: string) => ipcRenderer.send('speech-local', text),
   getTeam: () => ipcRenderer.invoke('team-get') as Promise<TeamSnapshot | null>,
@@ -184,21 +184,21 @@ contextBridge.exposeInMainWorld('petApi', {
   openApproval: (proposalId: string) =>
     ipcRenderer.invoke('approval-open', proposalId) as Promise<{ ok: boolean; error?: string }>,
   /** 听写第一拍：申请麦克风并开流式会话。streaming=true 时走逐帧喂数。 */
-  asrBegin: (options?: { bargeIn?: boolean; voiceprint?: boolean }) =>
-    ipcRenderer.invoke('asr-begin', options) as Promise<{ ok: boolean; requestId?: string; streaming?: boolean; direct?: boolean; error?: string }>,
+  asrBegin: (options?: { bargeIn?: boolean; voiceprint?: boolean; documentSessionId?: string }) =>
+    ipcRenderer.invoke('asr-begin', options) as Promise<{ ok: boolean; requestId?: string; streaming?: boolean; direct?: boolean; preservesDocCapture?: boolean; error?: string }>,
   /** 流式喂数：一帧 16kHz Int16 PCM（base64），返回当前累积的识别文本。 */
   asrStreamFeed: (requestId: string, chunkBase64: string) =>
     ipcRenderer.invoke('asr-stream-feed', requestId, chunkBase64) as Promise<{ text: string; stale?: boolean }>,
   /** 流式收尾：取最终全文并归还麦克风给唤醒监听。 */
-  asrStreamStop: (requestId: string) =>
-    ipcRenderer.invoke('asr-stream-stop', requestId) as Promise<{ ok: boolean; text: string; stale?: boolean }>,
+  asrStreamStop: (requestId: string, keepCapture?: boolean) =>
+    ipcRenderer.invoke('asr-stream-stop', requestId, keepCapture) as Promise<{ ok: boolean; text: string; stale?: boolean }>,
   /**
    * 听写第二拍：收渲染层已转好的 base64 wav 去转写；无论成败都顺带归还麦克风。
    * 参数必须是字符串——ArrayBuffer 跨 contextBridge 的参数拷贝本身就会抛
    * Illegal invocation，转换必须发生在渲染层调用侧（dictation.ts 的 arrayBufferToBase64）。
    */
-  asrTranscribe: (requestId: string, wavBase64: string) =>
-    ipcRenderer.invoke('asr-transcribe', requestId, wavBase64) as Promise<{ ok: boolean; text?: string; error?: string; stale?: boolean }>,
+  asrTranscribe: (requestId: string, wavBase64: string, keepCapture?: boolean) =>
+    ipcRenderer.invoke('asr-transcribe', requestId, wavBase64, keepCapture) as Promise<{ ok: boolean; text?: string; error?: string; stale?: boolean }>,
   /** 听写回退：渲染层录不了时由主进程录音并转写（仲裁也在这条里完成）。 */
   asrRecordFallback: () =>
     ipcRenderer.invoke('asr-record-fallback') as Promise<{ ok: boolean; text?: string; error?: string }>,
@@ -315,10 +315,13 @@ contextBridge.exposeInMainWorld('petApi', {
     return listen('asr-delta', payload => callback(payload as { requestId: string; text: string }))
   },
   openDoc: (path: string) => ipcRenderer.invoke('doc-open', path) as Promise<DocReplyResult>,
+  openDocInDsh: () => ipcRenderer.invoke('doc-open-native') as Promise<DocReplyResult>,
   explainDoc: (path: string, from?: number, speak?: boolean, assistantId?: string) =>
     ipcRenderer.invoke('doc-explain', path, from ?? 0, speak !== false, assistantId) as Promise<DocReplyResult>,
   askDoc: (path: string, index: number, question: string, assistantId?: string) =>
     ipcRenderer.invoke('doc-ask', path, index, question, assistantId) as Promise<DocReplyResult>,
+  prepareDocScripts: () => ipcRenderer.invoke('doc-script-prepare') as Promise<{ ok: boolean; error?: string }>,
+  saveDocScript: (index: number, text: string) => ipcRenderer.invoke('doc-script-save', index, text) as Promise<{ ok: boolean; error?: string }>,
   officeOpen: (path: string) => ipcRenderer.invoke('office-open', path) as Promise<{ ok: boolean; error?: string }>,
   docRoots: () => ipcRenderer.invoke('doc-roots') as Promise<DocRoots>,
   addDocRoot: () => ipcRenderer.invoke('doc-add-root') as Promise<DocRoots>,
@@ -334,6 +337,14 @@ contextBridge.exposeInMainWorld('petApi', {
     subscribe('doc-notice', message => callback(typeof message === 'string' ? message : ''))
   },
   onDocQa: (callback: (state: DocQaState) => void) => listen('doc-qa', callback),
+  onDocNarration: (callback: (sentence: { sessionId: string; text: string }) => void) => listen('doc-narration', callback),
+  onDocSpokenCue: (callback: (text: string) => void) => listen('doc-spoken-cue', callback),
+  onDocFollowupListen: (callback: (event: { sessionId: string; maxWaitMs: number }) => void) => listen('doc-followup-listen', callback),
+  docFollowupSpeech: (sessionId: string, requestId: string) => ipcRenderer.send('doc-followup-speech', sessionId, requestId),
+  showDocQa: (documentSessionId: string) => ipcRenderer.send('doc-qa-show', documentSessionId),
+  sendDocQuestion: (documentSessionId: string, question: string, spoken?: boolean) =>
+    ipcRenderer.invoke('doc-qa-send', documentSessionId, question, spoken) as Promise<{ ok: boolean; error?: string }>,
+  docEnd: (text: string) => ipcRenderer.invoke('doc-end', text) as Promise<{ ok: boolean; reply?: string; error?: string }>,
   dismissDocQa: () => ipcRenderer.send('doc-qa-dismiss'),
   // ===== 会议闭环（P6）=====
   // 音频采集在渲染层（getUserMedia），主进程只做加密落盘、仲裁与转写。

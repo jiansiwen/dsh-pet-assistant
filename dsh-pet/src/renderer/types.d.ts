@@ -377,6 +377,8 @@ export interface DocSectionBrief {
   readonly hasCode: boolean
   /** 这一段已经讲过了。续讲时用户要能看出上次停在哪儿。 */
   readonly spoken: boolean
+  /** 图片、图示、代码的讲稿；没有这类内容的段不带。 */
+  readonly script?: { readonly state: 'idle' | 'pending' | 'ready' | 'unsupported' | 'failed'; readonly text: string; readonly edited: boolean }
 }
 
 /**
@@ -398,6 +400,8 @@ export type DocState =
       readonly estMinutes: number
       readonly total: number
       readonly next: number
+      readonly modelSessionId?: string
+      readonly prepDocumentCurrent?: boolean
       /** 讲解委派给的成员；null 表示总助理自己讲。 */
       readonly assistantId?: string | null
       readonly assistantName?: string
@@ -405,6 +409,8 @@ export type DocState =
       readonly presentationViewport?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
       /** 正在出声讲解且未讲完才为 true；讲完/暂停/停止为 false（委派成员据此下台）。 */
       readonly active?: boolean
+      /** 正文讲解尚未暂停；不含侧栏显示、等提问、播报答复。 */
+      readonly narrating?: boolean
       readonly sections: readonly DocSectionBrief[]
     }
 
@@ -413,14 +419,16 @@ export interface DocQaTurn {
   readonly id: string
   readonly question: string
   readonly answer: string
+  readonly process: readonly import('../session-types.ts').SessionEntry[]
 }
 
 export interface DocQaState {
   readonly visible: boolean
+  readonly documentSessionId: string | null
   readonly assistantId: string | null
   readonly displayName: string
   readonly status: 'running' | 'idle'
-  /** 回答结束后仍等待语音指令；手动收起问答框不会清零。 */
+  /** 回答结束后保留继续入口；与麦克风授权无关。 */
   readonly answerWindowOpen: boolean
   readonly turns: readonly DocQaTurn[]
 }
@@ -636,8 +644,12 @@ export interface PetApi extends MemberApi, RolePresetApi {
   assistantSettingsState(): Promise<AssistantSettingsResult>
   /** 讲解口令打断后的提问窗口超时：把被暂停的讲解接回去（没有待续讲时返回失败）。 */
   docResume(reason?: 'timeout' | 'continue'): Promise<{ ok: boolean; error?: string }>
+  docEnd(text: string): Promise<{ ok: boolean; reply?: string; error?: string }>
   /** 口令打断后的即时应答：讲解人音色的预合成短句（"好的，你说"）。 */
   docAck(kind: 'stop'): void
+  onDocSpokenCue(callback: (text: string) => void): () => void
+  onDocFollowupListen(callback: (event: { sessionId: string; maxWaitMs: number }) => void): () => void
+  docFollowupSpeech(sessionId: string, requestId: string): void
   /** 讲解全局快捷键按下：interrupt 打断提问 / rest 休息 / resume 继续。 */
   onDocHotkey(callback: (payload: { action: 'interrupt' | 'rest' | 'resume' }) => void): () => void
   /** 讲解快捷键注册状态（false = 被占用或非法），设置页据此提示改键。 */
@@ -714,7 +726,7 @@ export interface PetApi extends MemberApi, RolePresetApi {
    */
   chat(text: string, assistantId?: string, spoken?: boolean): Promise<{ ok: boolean; reply?: string; error?: string }>
   /** 让角色闭嘴：掐掉当前这句并丢掉排队的那些。preserveAutoResume 用于“停一下，问题”后回答完续讲。 */
-  stopSpeech(preserveAutoResume?: boolean): void
+  stopSpeech(preserveAutoResume?: boolean, rest?: boolean): void
   /** 只在本机念一句（不进会话、不调模型）。 */
   speakLocal(text: string): void
   /** 拉一次团队快照。未连接或未开启团队模式时返回 null。 */
@@ -732,7 +744,7 @@ export interface PetApi extends MemberApi, RolePresetApi {
   /** 听写第一拍：申请麦克风并开流式会话。streaming=true 时走逐帧喂数。 */
   onVoiceTurnComplete(callback: (event: import('../session-types.js').VoiceTurnCompletion) => void): () => void
   onVoiceConversationStop(callback: () => void): () => void
-  asrBegin(options?: { bargeIn?: boolean; voiceprint?: boolean }): Promise<{ ok: boolean; requestId?: string; streaming?: boolean; direct?: boolean; error?: string }>
+  asrBegin(options?: { bargeIn?: boolean; voiceprint?: boolean; documentSessionId?: string }): Promise<{ ok: boolean; requestId?: string; streaming?: boolean; direct?: boolean; preservesDocCapture?: boolean; error?: string }>
   // ===== 共享采集 / 唤醒 / 插话（M1-02、M1-03、M1-05）=====
   onAudioGrants(callback: (grants: import('./barge-in.ts').AudioGrantsPayload) => void): () => void
   audioSync(): Promise<import('./barge-in.ts').AudioGrantsPayload>
@@ -756,9 +768,9 @@ export interface PetApi extends MemberApi, RolePresetApi {
   /** 流式喂数：一帧 16kHz Int16 PCM（base64），返回当前累积的识别文本（实时回显）。 */
   asrStreamFeed(requestId: string, chunkBase64: string): Promise<{ text: string; stale?: boolean }>
   /** 流式收尾：取最终全文并归还麦克风给唤醒监听。 */
-  asrStreamStop(requestId: string): Promise<{ ok: boolean; text: string; stale?: boolean }>
+  asrStreamStop(requestId: string, keepCapture?: boolean): Promise<{ ok: boolean; text: string; stale?: boolean }>
   /** 听写第二拍：交 base64 编码的 wav 转写，顺带把麦克风还给唤醒监听。 */
-  asrTranscribe(requestId: string, wavBase64: string): Promise<{ ok: boolean; text?: string; error?: string; stale?: boolean }>
+  asrTranscribe(requestId: string, wavBase64: string, keepCapture?: boolean): Promise<{ ok: boolean; text?: string; error?: string; stale?: boolean }>
   /** 听写回退：渲染层录音不可用时由主进程录音并转写。 */
   asrRecordFallback(): Promise<{ ok: boolean; text?: string; error?: string }>
   openReportDir(): Promise<{ ok: boolean }>
@@ -831,6 +843,8 @@ export interface PetApi extends MemberApi, RolePresetApi {
   onAsrDelta(callback: (delta: { requestId: string; text: string }) => void): () => void
   /** 用系统关联的应用打开一份文档。返回的 reply 是一句能直接显示的话。 */
   openDoc(path: string): Promise<DocReplyResult>
+  /** 由原生选择框取得已授权文档，在 DSH 打开对话，不发送消息。 */
+  openDocInDsh(): Promise<DocReplyResult>
   /**
    * 从某一段开始逐段讲解。
    *
@@ -840,6 +854,10 @@ export interface PetApi extends MemberApi, RolePresetApi {
   explainDoc(path: string, from?: number, speak?: boolean, assistantId?: string): Promise<DocReplyResult>
   /** 就某一段追问。段号来自界面上点的那一条，不从消息里猜。 */
   askDoc(path: string, index: number, question: string, assistantId?: string): Promise<DocReplyResult>
+  /** 给当前文档的图片和代码备课（会发给讲解人的模型）。 */
+  prepareDocScripts(): Promise<{ ok: boolean; error?: string }>
+  /** 改某一段图片或代码的讲稿；留空表示这里不讲。 */
+  saveDocScript(index: number, text: string): Promise<{ ok: boolean; error?: string }>
   /** 打开 docx/pptx 的逐页阅读/演示窗口；路径仍由主进程重新授权。 */
   officeOpen(path: string): Promise<{ ok: boolean; error?: string }>
   docRoots(): Promise<DocRoots>
@@ -856,6 +874,9 @@ export interface PetApi extends MemberApi, RolePresetApi {
   onDocNotice(callback: (message: string) => void): void
   /** 演讲提问时的头顶只读问答状态：提问时弹出，答完保留显示，重新开始讲解或结束讲解时消失。 */
   onDocQa(callback: (state: DocQaState) => void): () => void
+  onDocNarration(callback: (sentence: { sessionId: string; text: string }) => void): () => void
+  showDocQa(documentSessionId: string): void
+  sendDocQuestion(documentSessionId: string, question: string, spoken?: boolean): Promise<{ ok: boolean; error?: string }>
   /** 手动关闭演讲问答气泡。 */
   dismissDocQa(): void
   /**

@@ -190,6 +190,8 @@ export interface DictationHandover {
 export interface RecordOptions {
   /** 测试注入；缺省用渲染层单例。 */
   capture?: AudioCaptureService
+  /** 只取消发起它的这次收音，不能用全局 stop 误停刚接手的新请求。 */
+  signal?: AbortSignal
   /**
    * 流式喂数回调：每帧音频重采样到 16kHz 后调用（含开头的基线段——流式识别器
    * 自己消化静音）。给出它，听写期间模型就能边收边出字。
@@ -197,6 +199,8 @@ export interface RecordOptions {
   onChunk?: (pcm16k: Float32Array) => void
   /** 插话交接：在订阅建立之后调用，取走检测器手里的帧（含预滚动）。 */
   takeHandover?: () => DictationHandover | null
+  /** 讲解口令：首句静音收尾时先识别，期间仍采音；返回 true 时同一订阅接着收下一句。 */
+  onFirstUtterance?: (wav: ArrayBuffer, signal: AbortSignal) => Promise<boolean>
   /**
    * 第一次判到"有人在说话"时回调一次。
    *
@@ -231,6 +235,7 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
     console.error('[dictation] capture grant missing')
     return { wav: null, error: '麦克风没有授权给听写，请再试一次' }
   }
+  if (options.signal?.aborted) return { wav: null }
 
   const samples: Float32Array[] = []
   let totalFrames = 0
@@ -242,6 +247,12 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
   let silenceMs = 0
   let elapsedMs = 0
   let finished = false
+  let checkedFirst = false
+  let firstCheck: AbortController | null = null
+  let held: CaptureFrame[] | null = null
+  let heldMs = 0
+  let startedAt = now()
+  const trailingQuiet: CaptureFrame[] = []
   let endedBy: CaptureReceipt | null = null
   const baselineSamples: number[] = []
   let baselineMs = 0
@@ -251,12 +262,57 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
   let takenOver = false
   const live: CaptureFrame[] = []
 
+  const waveform = (): ArrayBuffer => {
+    const merged = new Float32Array(totalFrames)
+    let offset = 0
+    for (const chunk of samples) {
+      merged.set(chunk, offset)
+      offset += chunk.length
+    }
+    const output = options.outputSampleRate === 16000 && sampleRate !== 16000
+      ? resampleTo16k(merged, sampleRate) : merged
+    return encodeWav(output, options.outputSampleRate ?? sampleRate)
+  }
+
+  const finishUtterance = (): void => {
+    const check = options.onFirstUtterance
+    if (!check || checkedFirst) { finished = true; return }
+    checkedFirst = true
+    // 尾部静音也带上：低声说的问题头可能已经在 VAD 判为“静音”的那几帧里。
+    const pending = held = trailingQuiet.splice(0)
+    const wav = waveform()
+    const controller = firstCheck = new AbortController()
+    void Promise.resolve().then(() => !finished && check(wav, controller.signal)).then(keep => {
+      firstCheck = null
+      held = null
+      if (finished || !keep) { finished = true; return }
+      samples.length = 0
+      totalFrames = elapsedMs = voicedMs = silenceMs = 0
+      hasSpoken = speechStartNotified = false
+      baselineMs = BASELINE_MS // 保留已量过的阈值，不拿下一句的开头再做噪声基线。
+      startedAt = now()
+      for (const frame of pending) process(frame)
+    }, error => {
+      firstCheck = null
+      held = null
+      finished = true
+      console.error('[dictation] first utterance check failed:', error)
+    })
+  }
+
   const process = (frame: CaptureFrame): void => {
     if (finished) return
     if (sampleRate === 0) { sampleRate = frame.sampleRate; options.onReady?.() }
     if (frame.sampleRate !== sampleRate) {
       // 设备中途换了采样率（切了设备）：已录的照常交出去，后面的不混进同一个 wav。
       finished = true
+      return
+    }
+    if (held !== null) {
+      // 只在本次已获授权的订阅内暂存；识别器卡住时有界退订，不跨讲解或跨设备。
+      heldMs += frame.durationMs
+      if (heldMs > 8_000) { finished = true; return }
+      held.push(frame)
       return
     }
     const chunk = frame.samples
@@ -286,10 +342,12 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
     if (hasSpoken) {
       if (rms < threshold) {
         silenceMs += frame.durationMs
+        if (options.onFirstUtterance && !checkedFirst) trailingQuiet.push(frame)
         if (silenceMs > 200) voicedMs = 0
-        if ((options.endOnSilence ?? true) && silenceMs >= END_SILENCE_MS) finished = true
+        if ((options.endOnSilence ?? true) && silenceMs >= END_SILENCE_MS) finishUtterance()
       } else {
         silenceMs = 0
+        trailingQuiet.length = 0
         voicedMs += frame.durationMs
         // 连续 120ms 才算真实开口：短促咳嗽/键盘声不重置提问等待，长句也不会漏掉。
         if (!speechStartNotified && voicedMs >= 120) {
@@ -306,17 +364,18 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
     subscription = await capture.subscribe({
       kind: 'dictation',
       onFrame: (frame) => {
+        if (options.signal?.aborted) return
         /*
           不是插话交接的普通听写：朗读期间的帧仍然跳过（避免把助理自己的声音转成提问）。
           插话交接例外 —— 用户就是在讲解声中开口的，整段丢弃会把问题后半句吞掉
           （真机复现：只识别出"い下。"/"さ？"）。回声由 echoCancellation 处理。
         */
-        if (frame.assistantSpeaking && !takenOver) return
         if (!takenOver && options.takeHandover) {
           // 交接还没取走时先攒着，取走后按序号去重再处理。
           live.push(frame)
           return
         }
+        if (frame.assistantSpeaking && !takenOver) return
         if (frame.seq <= handoverSeq) return
         process(frame)
       },
@@ -333,6 +392,7 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
     return { wav: null, error: error instanceof Error ? error.message : String(error) }
   }
 
+  if (options.signal?.aborted) { subscription.close(); return { wav: null } }
   if (options.takeHandover) {
     const handover = options.takeHandover()
     takenOver = true
@@ -349,13 +409,19 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
   }
 
   // 点一下红点 = 手动停止：立即收尾，已录到的话照样送转写。同一时刻至多一场录音。
-  activeStop = () => {
-    finished = true
+  const stop = () => { finished = true }
+  const abort = () => { stop(); subscription.close() }
+  options.signal?.addEventListener('abort', abort, { once: true })
+  activeStop = stop
+  const cleanup = () => {
+    firstCheck?.abort()
+    options.signal?.removeEventListener('abort', abort)
+    subscription.close()
+    if (activeStop === stop) activeStop = null
   }
 
   try {
     return await new Promise<DictationResult>((resolve) => {
-      const startedAt = now()
       const check = (): void => {
         // 音频回调可能整体不来（设备挂起等）。兜底判据不看回调，只看墙钟：
         // 超过硬上限强制收——交互上点两下总能完成一次听写，不存在永久卡住的路径。
@@ -364,29 +430,20 @@ export async function recordDictation(options: RecordOptions = {}): Promise<Dict
           setTimeout(check, 50)
           return
         }
-        subscription.close()
-        activeStop = null
+        cleanup()
+        if (options.signal?.aborted) { resolve({ wav: null }); return }
         if (totalFrames === 0) {
           const ended = endedBy as CaptureReceipt | null
           resolve({ wav: null, error: ended !== null ? describeEnd(ended) : undefined })
           return
         }
-        const merged = new Float32Array(totalFrames)
-        let offset = 0
-        for (const chunk of samples) {
-          merged.set(chunk, offset)
-          offset += chunk.length
-        }
-        const output = options.outputSampleRate === 16000 && sampleRate !== 16000
-          ? resampleTo16k(merged, sampleRate) : merged
-        resolve({ wav: encodeWav(output, options.outputSampleRate ?? sampleRate) })
+        resolve({ wav: waveform() })
       }
       setTimeout(check, 50)
     })
   } catch (error) {
     console.error('[dictation] recording loop failed:', error)
-    subscription.close()
-    activeStop = null
+    cleanup()
     return { wav: null, error: error instanceof Error ? error.message : String(error) }
   }
 }

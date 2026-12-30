@@ -1,13 +1,14 @@
 import { z } from 'zod'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { MEMBER_PERSONALITY_LIMIT, MEMBER_SKIN_ID, type MemberDirectory } from './member-directory.ts'
-import type { MemberRuntime } from './member-runtime.ts'
-import { documentSessionScope } from './member-runtime.ts'
+import { memberModel, type MemberRuntime } from './member-runtime.ts'
 import { MEMBER_CAPABILITIES, MEMBER_PERMISSION_MODES, MEMBER_REPORT_MODES, MEMBER_SPEECH_BY, type MemberDraft, type MemberProfile, type MemberSnapshot, type PlatformAuth } from './member-contract.ts'
 import type { MemberMemory } from './member-memory.ts'
 import { MEMORY_KINDS, type MemoryStore } from './memory.ts'
 import type { QuickNotesStore } from './quick-notes.ts'
 import { reminderScheduleSchema, type CompanionHttpResult, type ReminderSchedule } from './companion-contract.ts'
 import type { MemberScheduleRecord } from './team-domain.ts'
+import { docScriptSchema, type DocScriptInput, type DocScriptResult } from './doc-script.ts'
 
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const limit = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
@@ -66,9 +67,18 @@ const assistSchema = z.object({ request: z.string().trim().min(1).max(4000), cur
 const noticeAcknowledgement = z.object({ attemptId: z.string().uuid(), expectedState: z.enum(['failed', 'unknown']) }).strict()
 const sendAcknowledgement = z.object({ expectedState: z.enum(['partial', 'unknown']) }).strict()
 const channelAcknowledgement = z.object({ expectedRevision: revision }).strict()
-/** 文档讲解会话：预读（静默喂文档）。docKey 用文档路径，插件侧结合工作区算范围摘要。 */
+/** 独立文档会话的显式预读；服务端核验本次绑定、文档和工作区，只开放读取当前文档。 */
 const docPreloadSchema = z.object({ assistantId: z.string().trim().min(1).max(100),
-  docKey: z.string().trim().min(1).max(2048), text: z.string().trim().min(1).max(60_000) }).strict()
+  docKey: z.string().min(1).max(2048), bindingId: z.string().min(1).max(200),
+  text: z.string().trim().min(1).max(60_000) }).strict()
+const docDialogSchema = docPreloadSchema.omit({ text: true }).extend({
+  assistantId: docPreloadSchema.shape.assistantId.optional(), includeHistory: z.boolean().default(true),
+}).strict()
+const docOpenNativeSchema = docDialogSchema.omit({ includeHistory: true })
+const docModelSchema = docPreloadSchema.omit({ text: true }).extend({
+  scopeKey: z.string().regex(/^[a-f0-9]{64}$/u), sessionId: z.string().min(1).max(256).nullable(),
+  model: z.object({ provider: z.string().trim().min(1).max(128), model: z.string().trim().min(1).max(256) }).strict().nullable(),
+}).strict()
 
 /** 成员定时任务视图：计划本体 + 成员名（界面展示用）。 */
 export type MemberScheduleView = MemberScheduleRecord & { assistantName: string }
@@ -109,8 +119,9 @@ export class MemberManagement {
     enabled(): boolean; setMode(enabled: boolean): Promise<void>
     defaultModel(): { provider: string; model: string } | null
     changed(): void
-    /** 成员/文档会话的工作区解析器；文档 scope 进键用，与成员会话同一口径。 */
-    cwd?: () => string | undefined
+    /** 预读和备课与 /chat 一样，取可信桌面当前绑定的发起会话。 */
+    documentParent?: () => Agent | undefined
+    openNativeDocumentView?(sessionId: string, bindingId: string): Promise<boolean>
     activeTasks?(id: string): number
     mailNoticeAttention?(): NonNullable<MemberSnapshot['mailNoticeAttention']>
     acknowledgeMailNotice?(analysisId: string, attemptId: string, expectedState: 'failed' | 'unknown'): boolean
@@ -173,6 +184,8 @@ export class MemberManagement {
       /** 会议纪要整理：用指定子助理或默认模型跑单次纯 JSON 总结，不抢成员会话锁。 */
       summarizeMinutes?(input: { prompt: string; model?: { provider: string; model: string }; maxTokens?: number }): Promise<{ reply: string; provider: string; model: string }>
     }
+    /** 讲解备课：给一页里的图片、图示、代码写口语讲稿；看不看得了图由宿主核验的模型能力决定。 */
+    docScript?(model: Readonly<ModelSelection>, input: DocScriptInput): Promise<DocScriptResult>
     /** 会议纪要的 DSH 可见会话：新建专用会话读转写文件写稿；改稿沿用同一条会话。 */
     minutesSession?: {
       generate(input: { meetingName: string; transcriptPath: string; revision: number }, signal: AbortSignal): Promise<{ sessionId: string; reply: string }>
@@ -349,19 +362,62 @@ export class MemberManagement {
       if (method === 'POST' && pathname === '/companion/v1/members/doc-preload') {
         const input = docPreloadSchema.parse(raw)
         try {
-          // 静默预读：走成员独立文档会话，不进团队任务、不推可见气泡；回复内容桌面丢弃。
-          // scope 含工作区：同工作区同文档重开复用同一条会话，培训不丢。
-          // 加超时：模型卡住时预读不能永久占着会话写句柄，否则后续打开/追问全被
-          // "already owned by an active write handle" 挡住。
-          const controller = new AbortController()
-          const timer = setTimeout(() => controller.abort(new Error('文档预读超时')), 120_000)
-          try {
-            await this.options.runtime.chat(input.assistantId, input.text, controller.signal, undefined, 'desktop', undefined, documentSessionScope(input.docKey, this.options.cwd?.()))
-          } finally { clearTimeout(timer) }
+          // 与问答复用同一套真实路径核验、会话续接与额度；不推团队任务/对话气泡。
+          await this.options.runtime.chat(input.assistantId, input.text, AbortSignal.timeout(120_000), undefined, 'desktop', undefined,
+            { path: input.docKey, bindingId: input.bindingId, mode: 'preload' }, this.options.documentParent?.())
           return { status: 200, body: { ok: true } }
         } catch (error) {
           return { status: 200, body: { ok: false, error: error instanceof Error ? error.message : String(error) } }
         }
+      }
+      if (method === 'POST' && pathname === '/companion/v1/members/doc-open-native') {
+        const parsed = docOpenNativeSchema.safeParse(raw)
+        if (!parsed.success) return { status: 422, body: { ok: false, error: '请在当前工作区选择已授权的文档' } }
+        const openView = this.options.openNativeDocumentView
+        if (!openView) return { status: 503, body: { ok: false, error: '这台 DSH 未提供原生会话导航' } }
+        const { docKey, bindingId, assistantId } = parsed.data
+        try {
+          const { sessionId } = await this.options.runtime.openNativeDocument({ path: docKey, bindingId }, this.options.documentParent?.(), assistantId)
+          const opened = await openView(sessionId, bindingId).catch(() => false)
+          return { status: 200, body: { ok: true, sessionId, opened } }
+        } catch (error) {
+          return { status: 409, body: { ok: false, error: error instanceof Error ? error.message : '未能打开文档备课会话' } }
+        }
+      }
+      if (method === 'POST' && pathname === '/companion/v1/members/doc-dialog') {
+        const parsed = docDialogSchema.safeParse(raw)
+        if (!parsed.success) return { status: 422, body: { ok: false, error: '请指定当前桌面绑定与已授权文档' } }
+        const { docKey, bindingId, assistantId, includeHistory } = parsed.data
+        try {
+          const dialog = await this.options.runtime.documentDialog({ path: docKey, bindingId }, this.options.documentParent?.(), assistantId, includeHistory)
+          return { status: 200, body: { ok: true, prepMode: 'reference', ...dialog } }
+        } catch (error) {
+          return { status: 409, body: { ok: false, error: error instanceof Error ? error.message : '未能读取文档对话' } }
+        }
+      }
+      if (method === 'POST' && pathname === '/companion/v1/members/doc-model') {
+        const parsed = docModelSchema.safeParse(raw)
+        if (!parsed.success) return { status: 422, body: { ok: false, error: '请指定当前桌面绑定、原文档对话和模型' } }
+        const { docKey, bindingId, model, ...pin } = parsed.data
+        try {
+          const result = await this.options.runtime.setDocumentModel({ path: docKey, bindingId }, this.options.documentParent?.(), pin, model)
+          return { status: 200, body: { ok: true, ...result } }
+        } catch (error) {
+          return { status: 409, body: { ok: false, error: error instanceof Error ? error.message : '未能保存文档对话模型' } }
+        }
+      }
+      if (method === 'POST' && pathname === '/companion/v1/members/doc-script') {
+        if (!this.options.docScript) return { status: 503, body: { ok: false, code: 'UNAVAILABLE', error: '备课功能未装配' } }
+        const input = docScriptSchema.parse(raw)
+        const member = input.assistantId ? directory.get(input.assistantId) : null
+        if (input.assistantId && !member?.enabled) return { status: 200, body: { ok: false, code: 'UNAVAILABLE', error: '讲解成员不存在或已停用' } }
+        // 单次调用不进成员用量账本，所以有额度限制的成员不能走这里绕开停线。
+        if (member && (member.dailyTokenLimit > 0 || member.totalTokenLimit > 0)) {
+          return { status: 200, body: { ok: false, code: 'UNAVAILABLE', error: '成员有额度限制，不自动备课' } }
+        }
+        const model = memberModel(member, this.options.documentParent?.())
+        if (!model) return { status: 200, body: { ok: false, code: 'UNAVAILABLE', error: '当前桌面绑定会话没有可继承的模型，请先绑定会话并选择模型' } }
+        return { status: 200, body: await this.options.docScript(model, input) }
       }
       // 文档关闭不再清会话绑定：scope 由 (成员, 工作区, 文档) 决定，重开复用，培训保留。
       if (method === 'POST' && pathname === '/companion/v1/members/assist') {

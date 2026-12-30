@@ -1,6 +1,7 @@
 /** 成员目录与额度账本；身份字段仅存 assistants，所有写入复用团队库事务。 */
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type { DocumentModel, DocumentModelPin } from './document-dialog.ts'
 import { CHILD_LOCAL_TOOLS, READ_ONLY_ALLOW_TOOLS, READ_ONLY_DENY_CANDIDATES } from './gate.ts'
 import { MEMBER_CAPABILITIES, MEMBER_KINDS, MEMBER_PERMISSION_MODES, MEMBER_REPORT_MODES, MEMBER_SPEECH_BY,
   type MemberDraft, type MemberProfile, type MemberKind, type MemberQuotaRequest, type MemberQuotaView,
@@ -38,6 +39,13 @@ export function migrateMemberDirectory(db: DatabaseSync): void {
       assistant_id TEXT NOT NULL REFERENCES assistants(assistant_id),
       scope TEXT NOT NULL,
       session_id TEXT NOT NULL UNIQUE,
+      PRIMARY KEY (assistant_id, scope)
+    );
+    CREATE TABLE IF NOT EXISTS member_document_models (
+      assistant_id TEXT NOT NULL REFERENCES assistants(assistant_id) ON DELETE CASCADE,
+      scope TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
       PRIMARY KEY (assistant_id, scope)
     );
     CREATE TABLE IF NOT EXISTS member_quota_accounts (
@@ -320,10 +328,8 @@ export class MemberDirectory {
       // 换类型或换绑定后，旧会话上下文对新平台/新工具不再成立，与权限变化同规则：清会话引用。
       const bindingChanged = current.kind !== normalized.kind
         || JSON.stringify(current.binding ?? null) !== JSON.stringify(normalized.binding ?? null)
-      // 换模型同样要重建会话：宿主不允许在轮次中途换模型（request 阶段改模型会被拒绝），
-      // 旧会话会一直带着旧模型，成员设置里的新模型永远不生效。
-      const modelChanged = current.provider !== normalized.provider || current.model !== normalized.model
-      const sessionInvalidated = permissionsChanged || bindingChanged || modelChanged
+      // 换模型不换会话：运行时在下一轮开始前切到新模型，历史继续沿用。
+      const sessionInvalidated = permissionsChanged || bindingChanged
       const next: MemberProfile = { ...current, ...normalized, revision: current.revision + 1,
 toolPolicy: { mode: 'read-only', denyTools: [...current.toolPolicy.denyTools] }, sessionId: sessionInvalidated ? null : current.sessionId }
       const changed = this.db.prepare(`UPDATE assistants SET display_name = ?, skin_id = ?, persona = ?, voice_profile = ?, enabled = ?, tool_policy = ?, revision = ?
@@ -401,6 +407,29 @@ toolPolicy: { mode: 'read-only', denyTools: [...current.toolPolicy.denyTools] },
     return row ? String(row.session_id) : null
   }
 
+  getDocumentModel(id: string, scope: string): DocumentModel | null {
+    const row = this.db.prepare('SELECT provider, model FROM member_document_models WHERE assistant_id = ? AND scope = ?').get(id, scope) as Row | undefined
+    return row ? { provider: String(row.provider), model: String(row.model) } : null
+  }
+
+  /** 可先于文档会话保存；事务只改选项，不碰成员设置、会话索引或日志。 */
+  setDocumentModel(pin: DocumentModelPin, expectedRevision: number, expectedModel: DocumentModel | null, model: DocumentModel | null): void {
+    const { assistantId: id, scopeKey: scope, sessionId } = pin
+    this.transaction(() => {
+      if (this.require(id).revision !== expectedRevision || this.getChannelSession(id, scope) !== sessionId) {
+        throw new Error('原文档成员或会话已变化，请重新打开文档')
+      }
+      if (this.hasInFlight(id)) throw new Error('该成员正在处理其他请求，请稍后重试')
+      const current = this.getDocumentModel(id, scope)
+      if (current?.provider !== expectedModel?.provider || current?.model !== expectedModel?.model) {
+        throw new Error('文档对话模型已变化，请刷新后重试')
+      }
+      if (model) this.db.prepare(`INSERT INTO member_document_models (assistant_id, scope, provider, model) VALUES (?, ?, ?, ?)
+        ON CONFLICT (assistant_id, scope) DO UPDATE SET provider = excluded.provider, model = excluded.model`).run(id, scope, model.provider, model.model)
+      else this.db.prepare('DELETE FROM member_document_models WHERE assistant_id = ? AND scope = ?').run(id, scope)
+    })
+  }
+
   ownsSession(id: string, sessionId: string): boolean {
     const member = this.get(id)
     return !!member && (member.sessionId === sessionId || !!this.db.prepare(
@@ -429,7 +458,7 @@ toolPolicy: { mode: 'read-only', denyTools: [...current.toolPolicy.denyTools] },
     })
   }
 
-  /** 清掉某条渠道会话绑定（文档讲解关闭时扔临时会话）；只删绑定，不删宿主里的会话正文。 */
+  /** 清掉某条渠道会话绑定；只删绑定，不删宿主里的会话正文。关闭文档不调用它。 */
   clearChannelSession(id: string, scope: string): void {
     if (!/^[a-f0-9]{64}$/u.test(scope)) throw new Error('渠道会话范围无效')
     this.transaction(() => {

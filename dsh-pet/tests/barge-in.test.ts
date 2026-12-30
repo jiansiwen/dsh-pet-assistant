@@ -7,7 +7,7 @@ import { describe, test } from 'node:test'
 
 import { AudioCaptureService, type CaptureDeps, type CaptureFrame, type ContextLike, type ProcessorLike, type StreamLike } from '../src/renderer/audio-capture.ts'
 import { BargeInDetector, BargeInSession, DEFAULT_BARGE_IN, isWakePhraseOnly, type BargeInMetrics } from '../src/renderer/barge-in.ts'
-import { END_SILENCE_MS, recordDictation } from '../src/renderer/dictation.ts'
+import { END_SILENCE_MS, recordDictation, stopDictation } from '../src/renderer/dictation.ts'
 import { RendererPlayer, type PlaybackContextLike, type PlaybackReceiptPayload } from '../src/renderer/playback.ts'
 
 const FRAME_MS = 20
@@ -243,6 +243,62 @@ describe('插话管线（假采集 + 假播放）', () => {
     const result = await recording
     assert.ok(result.wav)
     assert.equal(started, 1, '一句话只报一次')
+  })
+
+  test('旧听写取消与同一设备上的新录音交错，不会抢掉新录音的停止入口', { timeout: 2000 }, async () => {
+    const { capture, pump } = fakeCapture(320)
+    capture.setGrants({ dictation: true })
+    const controller = new AbortController()
+    const old = recordDictation({ capture, signal: controller.signal })
+    await new Promise(r => setTimeout(r, 0))
+    pump(0.06)
+    controller.abort()
+    const next = recordDictation({ capture })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal((await old).wav, null)
+    assert.deepEqual(capture.snapshot().consumers, ['dictation'])
+    pump(0.08)
+    stopDictation()
+    assert.ok((await next).wav)
+    assert.deepEqual(capture.snapshot().consumers, [])
+  })
+
+  test('识别打断词时仍收音：紧跟着的低声话头和整句留在同一个采集订阅', { timeout: 5000 }, async () => {
+    const { capture, pump } = fakeCapture(320)
+    capture.setGrants({ dictation: true })
+    const quietFrames = END_SILENCE_MS / FRAME_MS
+    let first: ArrayBuffer | undefined
+    let decide!: (keep: boolean) => void
+    const gate = new Promise<boolean>(resolve => { decide = resolve })
+    const recording = recordDictation({ capture, takeHandover: () => null, onFirstUtterance: async wav => {
+      first = wav
+      return gate
+    } })
+    await new Promise(r => setTimeout(r, 0))
+    capture.setAssistantSpeaking(true)
+    const n = (count: number, level: number) => { for (let i = 0; i < count; i++) pump(level) }
+    n(25, 0.09) // 停一下
+    n(quietFrames - 3, 0.001)
+    n(3, 0.012) // 音量低于 VAD，实际上是问题的起音
+    await Promise.resolve()
+    assert.ok(first, '先转写独立停止词')
+    n(12, 0.045) // 口令正在转写、正文尚未停止时，用户已经说出开头
+    n(15, 0.08)
+    assert.deepEqual(capture.snapshot().consumers, ['dictation'], '不撤权、不切设备')
+    capture.setAssistantSpeaking(false)
+    decide(true)
+    await new Promise(r => setTimeout(r, 0))
+    n(quietFrames, 0.001)
+    const { wav } = await recording
+    assert.ok(wav)
+    const samples = new Int16Array(wav, 44)
+    const pcm = (level: number) => Math.trunc(32767 * Math.fround(level))
+    // 整段 WAV 既有被 VAD 当静音的尾部起音，也有精修口令期间的音频；不把口令本身喂给第二轮。
+    assert.equal(samples[(quietFrames - 3) * 320], pcm(0.012))
+    assert.equal(samples[quietFrames * 320], pcm(0.045))
+    assert.equal(samples[(quietFrames + 12) * 320], pcm(0.08))
+    assert.ok(!samples.includes(pcm(0.09)))
+    assert.deepEqual(capture.snapshot().consumers, [])
   })
 
   test('基线首帧立即说短口令也能开口；0.01 底噪不会被 0.005 下限误判', { timeout: 5000 }, async () => {

@@ -169,7 +169,7 @@ describe('讲解模式（docSpeechMode）', () => {
 
   it('两个选项的副文案逐字一致：说清"慢/贵/有没有解读"，不承诺做不到的事', () => {
     const [source, ai] = docSpeechOptions()
-    assert.equal(source.detail, '按文档原文逐段朗读，屏幕同步翻页。解释和补充只在你提问时产生，接近真人开会。')
+    assert.equal(source.detail, '未备课的文档按原文朗读，屏幕同步翻页。已备课的文档用原备课对话生成讲解。')
     assert.equal(ai.detail, '每段由模型生成解释与补充再朗读。更慢、更费，但每段都有解读。')
   })
 
@@ -179,8 +179,8 @@ describe('讲解模式（docSpeechMode）', () => {
     assert.ok(DOC_SPEECH_SWITCH_HINT.includes('不会被打断'))
   })
 
-  it('表格照念、代码/公式停 10 秒的说明写清楚，用户不会以为漏讲了一段', () => {
-    assert.equal(DOC_SPEECH_CODE_HINT, '原文朗读会把表格照念（格子之间稍作停顿，不念竖线等格式符号）；遇到代码、公式不逐行念，会提示一句并停 10 秒，方便大家看屏幕。')
+  it('表格照念、图片和代码怎么讲、看不了图时停 10 秒都写清楚，用户不会以为漏讲了一段', () => {
+    assert.equal(DOC_SPEECH_CODE_HINT, '原文朗读会把表格照念（格子之间稍作停顿，不念竖线等格式符号）；图片和代码会提前写好讲稿再讲，不逐行念；当前模型看不了图片时，会提示一句并停 10 秒，方便大家看屏幕。')
     assert.ok(DOC_SPEECH_CODE_HINT.includes('10 秒'))
     assert.ok(DOC_SPEECH_CODE_HINT.includes('表格照念'))
   })

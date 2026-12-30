@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test'
 import { ImapFlow, type FetchQueryObject, type MessageStructureObject } from 'imapflow'
 import { MailWatcher, MAIL_WATCH_LIMITS, mailWatchAccountKey, mailWatchScopeId, readMailImapConfig, readUnreadMail,
   type MailWatcherOptions } from '../src/mail-watch.ts'
+import { MAIL_TEXT_LIMITS, renderMailTexts, splitMailText } from '../src/mail-body.ts'
 import { MemberRuntime } from '../src/member-runtime.ts'
 import { TeamStore } from '../src/team-domain.ts'
 
@@ -21,7 +22,7 @@ function home(t: TestContext, patch: Record<string, unknown> = {}) {
   return dir
 }
 
-interface FakeMessage { seen: boolean; body: Buffer; structure?: MessageStructureObject }
+interface FakeMessage { seen: boolean; body: Buffer; subject?: string; parts?: Record<string, Buffer>; structure?: MessageStructureObject }
 function fakeInbox(t: TestContext, count: number) {
   const server = {
     uidValidity: 7, uidNext: count + 1,
@@ -68,15 +69,15 @@ function fakeInbox(t: TestContext, count: number) {
     const mail = server.messages.get(uid)
     if (!mail) return false
     if (query.bodyStructure) return { uid, seq: uid,
-      envelope: { subject: `主题${uid}`, from: [{ name: '发件人', address: 'sender@example.com' }], date: new Date('2026-10-30T00:00:00Z') },
+      envelope: { subject: mail.subject ?? `主题${uid}`, from: [{ name: '发件人', address: 'sender@example.com' }], date: new Date('2026-10-30T00:00:00Z') },
       bodyStructure: mail.structure ?? { part: '1', type: 'text/plain', encoding: '8bit', parameters: { charset: 'utf-8' }, size: mail.body.length } }
     assert.equal(query.bodyParts.length, 1)
     const part = query.bodyParts[0]
-    assert.ok(part.key === '1' || part.key === 'TEXT', '仅下载正文，不下载附件片段')
-    assert.equal(part.start, 0)
+    assert.ok(part.key === '1' || part.key === 'TEXT' || mail.parts?.[part.key], '仅下载正文，不下载附件片段')
+    assert.equal(part.start % MAIL_WATCH_LIMITS.bodyBytes, 0)
     assert.equal(part.maxLength, MAIL_WATCH_LIMITS.bodyBytes)
     server.afterFetch?.()
-    return { uid, seq: uid, bodyParts: new Map(server.badBody ? [] : [[part.key, mail.body.subarray(0, part.maxLength)]]) }
+    return { uid, seq: uid, bodyParts: new Map(server.badBody ? [] : [[part.key.toLowerCase(), (mail.parts?.[part.key] ?? mail.body).subarray(part.start, part.start + part.maxLength)]]) }
   })
   return server
 }
@@ -735,19 +736,19 @@ test('异步通知失败已保存结果，重启只补通知、不重新调用�
 test('超长正文有明确截断标记，文本附件不下载，来源摘要和截断状态落库', async t => {
   const f = fixture(t, 1)
   const mail = f.server.messages.get(1)!
-  mail.body = Buffer.from('很长的正文'.repeat(30_000))
+  mail.body = Buffer.from('很长的正文'.repeat(60_000))
   mail.structure = { type: 'multipart/mixed', childNodes: [
     { part: '1', type: 'text/plain', size: mail.body.length, parameters: { charset: 'utf-8' } },
     { part: '2', type: 'text/plain', size: 1_000_000, disposition: 'attachment', dispositionParameters: { filename: '秘密.txt' } },
   ] }
   await f.watcher().tick(true)
-  assert.match(f.prompts[0], /正文已截断/)
-  assert.match(f.prompts[0], /附件未读取/)
-  assert.ok(f.prompts[0].length < 6_000)
+  assert.match(f.prompts[0], /\[本封新内容过长，未完整提供/)
+  assert.match(f.prompts[0], /\[附件未读取：秘密\.txt\]/)
+  assert.ok(f.prompts[0].length < MAIL_TEXT_LIMITS.fresh + 2_000)
   const stored = f.store.listMailWatchMessages(f.scopeId(), 'analyzed')[0]
   assert.equal(stored.truncated, true)
   assert.match(stored.sourceDigest!, /^[a-f0-9]{64}$/)
-  assert.equal(f.server.fetches.length, 2)
+  assert.equal(f.server.fetches.length, 1 + MAIL_WATCH_LIMITS.bodyChunks, '单封下载有上限')
 })
 
 test('登记后被删除的 UID 留下消失证据，不伪造分析完成', async t => {
@@ -821,4 +822,88 @@ test('空回复保留待处理，团队关闭、没有成员、配置关闭或�
   f.patchConfig({ watchEnabled: false })
   assert.equal((await f.watcher().tick(true)).skipped, 'not-configured')
   assert.equal(f.server.connections, 1)
+})
+
+test('纯文本与 HTML 双版本只读一份且不误报截断；并列的多段正文都读；纯文本为空时改读 HTML', async t => {
+  const f = fixture(t, 3)
+  const both = (plain: Buffer, html: Buffer): MessageStructureObject => ({ type: 'multipart/mixed', childNodes: [
+    { type: 'multipart/alternative', childNodes: [
+      { part: '1.1', type: 'text/plain', size: plain.length, parameters: { charset: 'utf-8' } },
+      { type: 'multipart/related', childNodes: [
+        { part: '1.2.1', type: 'text/html', size: html.length, parameters: { charset: 'utf-8' } },
+        { part: '1.2.2', type: 'image/png', size: 9, disposition: 'inline', dispositionParameters: { filename: 'image001.png' } },
+      ] },
+    ] },
+    { part: '2', type: 'text/plain', size: 12, parameters: { charset: 'utf-8' } },
+    { part: '3', type: 'application/pdf', size: 99, disposition: 'attachment', dispositionParameters: { filename: '对账单.pdf' } },
+  ] })
+  for (const [uid, plain] of [[1, '纯文本版'], [2, ' \r\n ']] as const) {
+    const parts = { '1.1': Buffer.from(plain), '1.2.1': Buffer.from('<p>网页版</p>'), '2': Buffer.from('第二段') }
+    Object.assign(f.server.messages.get(uid)!, { parts, structure: both(parts['1.1'], parts['1.2.1']) })
+  }
+  await f.watcher().tick(true)
+  const [first, second, third] = f.prompts[0].split(/【邮件 \d \//u).slice(1)
+  assert.match(first, /纯文本版[\s\S]*第二段/u)
+  assert.doesNotMatch(first, /网页版/u)
+  assert.match(first, /\[附件未读取：对账单\.pdf\]/u)
+  assert.match(first, /\[正文图片 1 张未读取\]/u)
+  assert.match(second, /网页版[\s\S]*第二段/u)
+  assert.doesNotMatch(third, /未读取/u)
+  assert.doesNotMatch(first + second + third, /未完整提供/u)
+  assert.ok(f.store.listMailWatchMessages(f.scopeId(), 'analyzed').every(item => !item.truncated))
+})
+
+test('叠了很多层的往来邮件：分段取到底，新内容完整，旧引用只作背景且不算截断', async t => {
+  const f = fixture(t, 5)
+  const mail = f.server.messages.get(1)!
+  const layer = (n: number) => `From: 对方${n} <a@example.com>\r\nSent: Tuesday, December ${n}, 2026\r\nTo: 我\r\nSubject: Re: 文件格式\r\n\r\n${`第${n}层旧内容。`.repeat(900)}\r\n\r\n`
+  mail.subject = 'Re: 文件格式'
+  mail.body = Buffer.from(`请今天核对 T058。\r\n\r\n${[9, 8, 7, 6, 5, 4, 3, 2, 1].map(layer).join('')}`)
+  assert.ok(mail.body.length > MAIL_WATCH_LIMITS.bodyBytes)
+  // 服务器申报的大小不准时，取到底仍算完整。
+  mail.structure = { part: '1', type: 'text/plain', encoding: '8bit', parameters: { charset: 'utf-8' }, size: mail.body.length + 500 }
+  await f.watcher().tick(true)
+  assert.deepEqual(f.analyzedUids(), [1, 2, 3, 4, 5], '长信不挤掉同轮其他邮件')
+  assert.match(f.prompts[0], /【本封新内容】\n请今天核对 T058。\n\n【引用的历史往来：仅作背景】\nFrom: 对方9/u)
+  assert.match(f.prompts[0], /更早的历史引用已省略/u)
+  assert.doesNotMatch(f.prompts[0], /第1层旧内容/u)
+  assert.doesNotMatch(f.prompts[0], /\[本封新内容过长/u)
+  assert.ok(f.prompts[0].length < 10_000)
+  assert.equal(f.store.listMailWatchMessages(f.scopeId(), 'analyzed').find(item => item.uid === 1)?.truncated, false)
+})
+
+test('识别常见客户端的引用写法；转发、空回复和普通正文不拆', () => {
+  const quotes = [
+    '------------------ 原始邮件 ------------------\n发件人: "甲"\n旧',
+    '-----Original Message-----\nFrom: a\n旧',
+    '发件人： 甲\n发送时间： 2026年12月22日\n收件人： 乙\n主题： 旧',
+    '*From:* a <a@b.c>\n*Date:* Tue\n旧',
+    'On Tue, Dec 22, 2026 at 9:00 AM A <a@b.c>\nwrote:\n旧',
+    '甲 <a@b.c> 于2026年12月22日周二 09:00写道：\n旧',
+    '> 旧\n> 更旧',
+  ]
+  for (const quote of quotes) assert.deepEqual(splitMailText(`新内容\n\n${quote}`, '回复：主题'), { fresh: '新内容', history: quote, refersHistory: false }, quote)
+  assert.equal(splitMailText(`请看下方批注\n\n${quotes[0]}`, 'Re: 主题').refersHistory, true)
+  assert.match(splitMailText(`帮忙处理\n\n${quotes[2]}`, '转发：主题').fresh, /帮忙处理[\s\S]*收件人/u)
+  assert.equal(splitMailText(quotes[0]!, 'Re: 主题').history, '', '没有新话时引用本身就是内容')
+  assert.equal(splitMailText('客户来信写道：请退款\n发件人：待确认', '主题').history, '')
+})
+
+test('篇幅分配：短信不占额度、长信拿剩余；下载不全但新内容完整不算截断', () => {
+  const mail = (fresh: string, history = '', patch = {}) => ({ fresh, history, partial: false, refersHistory: false, attachments: [], images: 0, ...patch })
+  const total = renderMailTexts([mail('短'), mail('甲'.repeat(90_000)), mail('中'.repeat(9_000), '旧'.repeat(50_000)), mail('新', '旧', { partial: true }), mail('新', '', { partial: true })])
+  assert.deepEqual(total.map(item => item.truncated), [false, true, false, false, true])
+  assert.equal(total[1]!.text.split('甲').length - 1, MAIL_TEXT_LIMITS.fresh)
+  assert.equal(total[2]!.text.split('旧').length - 1, MAIL_TEXT_LIMITS.history)
+  const wide = renderMailTexts([mail('见下方', '旧'.repeat(50_000), { refersHistory: true })])[0]!
+  assert.equal(wide.text.split('旧').length - 1, MAIL_TEXT_LIMITS.historyWide)
+  assert.match(wide.text, /查看原邮件/u)
+})
+
+test('不分段的简单邮件（结构没有片段编号）也能取到正文：回包键是小写 text', async t => {
+  const f = fixture(t, 1)
+  f.server.messages.get(1)!.structure = { type: 'text/plain', encoding: '8bit', parameters: { charset: 'utf-8' }, size: Buffer.byteLength('正文1') }
+  assert.deepEqual(await f.watcher().tick(true), { fresh: 1, analyzed: true })
+  assert.equal(f.server.fetches.at(-1)?.query.bodyParts?.[0] && (f.server.fetches.at(-1)!.query.bodyParts![0] as { key: string }).key, 'TEXT')
+  assert.match(f.prompts[0], /正文1/u)
 })

@@ -37,11 +37,13 @@ interface FakeBridge {
   /** 下一次 /events 要吐出的事件。 */
   queue: Array<Record<string, unknown>>
   chatIds: string[]
+  chatBodies: Array<{ docProgress?: boolean; docPrepare?: boolean }>
+  chatOwnerTokens: Array<string | string[] | undefined>
 }
 
 /** 一个只说桥接协议的假服务端：/health、/chat、/events。 */
 async function fakeBridge(): Promise<FakeBridge> {
-  const state = { queue: [] as Array<Record<string, unknown>>, chatIds: [] as string[] }
+  const state = { queue: [] as Array<Record<string, unknown>>, chatIds: [] as string[], chatBodies: [] as FakeBridge['chatBodies'], chatOwnerTokens: [] as FakeBridge['chatOwnerTokens'] }
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     if (url.pathname === '/health') {
@@ -53,7 +55,9 @@ async function fakeBridge(): Promise<FakeBridge> {
       let body = ''
       request.on('data', (chunk) => { body += String(chunk) })
       request.on('end', () => {
-        const parsed = JSON.parse(body) as { id?: string }
+        const parsed = JSON.parse(body) as { id?: string; docProgress?: boolean }
+        state.chatBodies.push(parsed)
+        state.chatOwnerTokens.push(request.headers['x-dsh-companion-token'])
         if (typeof parsed.id === 'string') state.chatIds.push(parsed.id)
         response.setHeader('content-type', 'application/json')
         response.end(JSON.stringify({ accepted: true }))
@@ -73,7 +77,9 @@ async function fakeBridge(): Promise<FakeBridge> {
   const port = typeof address === 'object' && address ? address.port : 0
   writeFileSync(path.join(home, 'personal-assistant', 'bridge.json'),
     JSON.stringify({ port, token: 'test-only', epoch: 'test-epoch' }), 'utf8')
-  return { port, get queue() { return state.queue }, get chatIds() { return state.chatIds } }
+  writeFileSync(path.join(home, 'personal-assistant', 'bridge-approval.json'),
+    JSON.stringify({ port, companionOwnerToken: 'owner-test-only', epoch: 'test-epoch' }), 'utf8')
+  return { port, ...state }
 }
 
 /** 等到条件成立，或超时失败：长轮询是异步的，断言不能抢跑。 */
@@ -135,6 +141,32 @@ test('别的请求 id 的 delta 不喂给当前请求', async () => {
   assert.equal(result.reply, '好')
   assert.deepEqual(deltas, [], '不是本请求的增量不得落进这个气泡')
   client.dispose()
+})
+
+test('演讲过程按 requestId 独立投递，不进总助理流水、正文或过期问答', async t => {
+  const bridge = await fakeBridge()
+  const client = new BridgeClient()
+  t.after(() => client.dispose())
+  const broadcast: string[] = []
+  await client.connect({ onStatus() {}, onSessionEnded() {}, onEvent: event => broadcast.push(event.type) })
+  const progress: string[][] = []
+  const deltas: string[] = []
+  const pending = client.chat('问题', 'member-reader', undefined, text => deltas.push(text), undefined, {
+    docKey: '示例', onProgress: entries => progress.push(entries.map(entry => entry.text)),
+  })
+  await until(() => bridge.chatIds.length === 1, '桥接没有收到问答')
+  const [id] = bridge.chatIds
+  assert.equal(bridge.chatBodies[0].docProgress, true)
+  assert.equal(bridge.chatBodies[0].docPrepare, undefined)
+  assert.equal(bridge.chatOwnerTokens[0], 'owner-test-only')
+  const event = (seq: number, requestId: string, text: string) => ({ seq, type: 'doc/progress', id: requestId,
+    payload: { entries: [{ id: 'r', seq: 0, kind: 'think', role: 'assistant', text }] } })
+  bridge.queue.push(event(1, '另一个请求', '不是这轮'), event(2, id, '本轮过程'),
+    { seq: 3, type: 'reply', id, ok: true, reply: '回答' }, event(4, id, '已经结束'))
+  assert.equal((await pending).reply, '回答')
+  assert.deepEqual(progress, [['本轮过程']])
+  assert.deepEqual(deltas, [])
+  assert.ok(!broadcast.includes('doc/progress'))
 })
 
 test('服务端不吐增量时，onDelta 一次都不触发，回复照常到', async () => {

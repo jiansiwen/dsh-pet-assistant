@@ -179,7 +179,7 @@ export interface CompanionContextRecord {
  *     子助理分派账本（subassistant_runs）——先落账再执行，回执驱动状态推进；不保存任务正文，仅存摘要。
  * v16：合并两路 v15 后版本顺延，让旧库重跑一次幂等迁移——只看版本号会漏建另一分支的表/列。
  */
-export const TEAM_SCHEMA_VERSION = 17
+export const TEAM_SCHEMA_VERSION = 18
 
 export interface ChannelInboundRecord {
   id: string

@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { renderAsync } from 'docx-preview'
 import { init as initPptx } from 'pptx-preview'
 import type { OfficeSession } from '../main/office-view-window.ts'
-import type { OfficeViewApi } from '../preload/office-view.ts'
+import type { OfficeViewApi, OfficeViewCommand } from '../preload/office-view.ts'
+import type { PresentationQaCommand } from '../shared/presentation-qa.ts'
+import { PresentationQaButton, PresentationQaPanel, presentationQaView } from './PresentationQa.tsx'
 import { markdownBlocks } from './markdown-view.ts'
 import { renderMarkdown } from './markdown.ts'
+import { drawDiagrams } from './mermaid-view.ts'
 
 declare global {
   interface Window { readonly officeView: OfficeViewApi }
@@ -29,6 +32,9 @@ export default function OfficeViewer() {
   const [loading, setLoading] = useState(true)
   const [fullscreen, setFullscreen] = useState(false)
   const [imageUrl, setImageUrl] = useState('')
+  const [focus, setFocus] = useState<Extract<OfficeViewCommand, { type: 'focus' }>['target']>(null)
+  const [qaUpdate, setQaUpdate] = useState<PresentationQaCommand | null>(null)
+  const qaView = presentationQaView(session, qaUpdate, api.qaAction)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const docxPages = useRef<HTMLElement[]>([])
   const docxSectionPages = useRef<number[]>([])
@@ -56,17 +62,21 @@ export default function OfficeViewer() {
     for (const url of imageUrls.current) URL.revokeObjectURL(url)
     imageUrls.current = []
     setImageUrl('')
+    setFocus(null)
     setPageCount(null)
   }, [])
 
-  const fitPptx = useCallback(() => {
+  const fitPage = useCallback(() => {
     const stage = stageRef.current
-    const wrapper = stage?.querySelector<HTMLElement>('.pptx-preview-wrapper')
-    if (!stage || !wrapper) return
-    const width = wrapper.offsetWidth || 960
-    const height = wrapper.offsetHeight || 540
-    const scale = Math.max(0.2, Math.min((stage.clientWidth - 48) / width, (stage.clientHeight - 48) / height, 1.6))
-    wrapper.style.zoom = String(scale)
+    if (!stage) return
+    const page = docxPages.current[pageRef.current - 1]
+      ?? (pptx.current && stage.querySelector<HTMLElement>('.pptx-preview-wrapper'))
+    if (!page || page === stage || !page.offsetWidth || !page.offsetHeight) return
+    const { paddingLeft, paddingRight, paddingTop, paddingBottom } = getComputedStyle(stage)
+    const width = stage.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)
+    const height = stage.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom)
+    const scale = Math.min(width / page.offsetWidth, height / page.offsetHeight, 1.6)
+    if (scale > 0) page.style.zoom = String(scale)
   }, [])
 
   const showDocxPage = useCallback(async (number: number, verify: boolean) => {
@@ -78,17 +88,13 @@ export default function OfficeViewer() {
       const checked = await api.check(sessionRef.current.token, sessionRef.current.fingerprint).catch(() => ({ ok: false as const, error: '授权检查失败' }))
       if (!checked.ok) { setError(checked.error); return }
     }
-    const stage = stageRef.current
-    if (!stage) return
-    for (const item of pages) { item.style.display = 'none'; item.style.zoom = '1' }
-    current.style.display = 'block'
-    const rect = current.getBoundingClientRect()
-    const scale = Math.max(0.2, Math.min((stage.clientWidth - 48) / Math.max(rect.width, 1),
-      (stage.clientHeight - 48) / Math.max(rect.height, 1), 1.6))
-    current.style.zoom = String(scale)
-    setPage(pages.indexOf(current) + 1)
+    for (const item of pages) {
+      if (item !== stageRef.current) item.style.display = item === current ? 'block' : 'none'
+    }
     pageRef.current = pages.indexOf(current) + 1
-  }, [])
+    setPage(pageRef.current)
+    fitPage()
+  }, [fitPage])
 
   const showPptxPage = useCallback(async (number: number, verify: boolean) => {
     const viewer = pptx.current
@@ -102,8 +108,8 @@ export default function OfficeViewer() {
     viewer.renderSingleSlide(target - 1)
     setPage(target)
     pageRef.current = target
-    fitPptx()
-  }, [fitPptx])
+    fitPage()
+  }, [fitPage])
 
   const showImagePage = useCallback(async (number: number, verify: boolean) => {
     const urls = imageUrls.current
@@ -208,6 +214,18 @@ export default function OfficeViewer() {
         })
         stage.appendChild(container)
         setPageCount(blocks.length)
+        // 图片和流程图先填好再定位：高度变了，讲解位置才不会跳。
+        await Promise.all([...container.querySelectorAll<HTMLImageElement>('img[data-md-src]')].map(async image => {
+          const data = await api.asset(current.token, current.fingerprint, image.dataset.mdSrc ?? '').catch(() => null)
+          if (seq !== loadSeq.current) return
+          if (data === null) { image.replaceWith(`（图片没能显示：${image.alt || image.dataset.mdSrc}）`); return }
+          const url = URL.createObjectURL(new Blob([data.slice().buffer as ArrayBuffer]))
+          imageUrls.current.push(url)
+          image.src = url
+          await image.decode().catch(() => undefined)
+        }))
+        await drawDiagrams(container)
+        if (seq !== loadSeq.current) return
         const latest = await api.session()
         if (seq !== loadSeq.current || latest?.token !== current.token) return
         await showMarkdownSection((latest.initialSection?.index ?? 0) + 1, false)
@@ -243,32 +261,41 @@ export default function OfficeViewer() {
         const initialPage = Math.min(Math.max(initial ? (initial.pageNumber ?? initial.index + 1) : 1, 1), Math.max(count, 1))
         viewer.renderSingleSlide(initialPage - 1)
         setPage(initialPage); pageRef.current = initialPage
-        requestAnimationFrame(fitPptx)
+        requestAnimationFrame(fitPage)
       } else setError('这种格式不支持逐页阅读')
     } catch (cause) {
       if (seq === loadSeq.current) setError(cause instanceof Error ? cause.message : '文档渲染失败')
     } finally { if (seq === loadSeq.current) setLoading(false) }
-  }, [clearViewer, fitPptx, showDocxPage, showMarkdownSection])
+  }, [clearViewer, fitPage, showDocxPage, showMarkdownSection])
 
   useEffect(() => {
     void load()
-    api.onSessionChanged(() => { void load() })
-    api.onFullscreen(on => {
-      setFullscreen(on)
-      requestAnimationFrame(() => { fitPptx(); if (sessionRef.current?.format === 'docx') void showDocxPage(pageRef.current, false) })
+    api.onSessionChanged(() => { setSession(null); void load() })
+    api.onFullscreen(setFullscreen)
+    const stage = stageRef.current
+    let width = stage?.clientWidth
+    const observer = new ResizeObserver(() => {
+      const resized = stage?.clientWidth
+      // 正文重新排版也会产生 scroll，不要因此停止 Markdown 讲解跟随。
+      if (width !== resized && sessionRef.current?.format === 'markdown') {
+        programmaticUntil.current = Math.max(programmaticUntil.current, Date.now() + 100)
+      }
+      width = resized
+      fitPage()
     })
-    const onResize = (): void => { fitPptx(); if (sessionRef.current?.format === 'docx') void showDocxPage(pageRef.current, false) }
-    window.addEventListener('resize', onResize)
+    if (stage) observer.observe(stage)
     return () => {
       loadSeq.current++
-      window.removeEventListener('resize', onResize)
+      observer.disconnect()
       clearViewer()
     }
-  }, [clearViewer, fitPptx, load, showDocxPage])
+  }, [clearViewer, fitPage, load])
 
   useEffect(() => api.onCommand(command => {
     if (command.type === 'goto') void gotoPage(command.page)
     else if (command.type === 'goto-section') void gotoSection(command.sectionIndex, command.pageNumber)
+    else if (command.type === 'focus') setFocus(command.target)
+    else if (command.type === 'qa') setQaUpdate(command)
   }), [gotoPage, gotoSection])
 
   const next = useCallback(() => { void gotoPage(pageRef.current + 1) }, [gotoPage])
@@ -279,6 +306,7 @@ export default function OfficeViewer() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('button,input,textarea,summary,[contenteditable],.pqa-panel'))) return
       if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') { event.preventDefault(); next() }
       else if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); prev() }
       else if (event.key.toLowerCase() === 'f') void toggleFullscreen()
@@ -322,13 +350,24 @@ export default function OfficeViewer() {
           void gotoPage(pageRef.current, false)
         }}>回到讲解位置</button>
       )}
+      {qaView && <PresentationQaButton key={qaView.key} view={qaView} />}
       <button type="button" className="office-btn" onClick={() => void toggleFullscreen()}>{fullscreen ? '退出全屏' : '全屏演示'}</button>
       <button type="button" className="office-btn ghost" onClick={close}>关闭</button>
     </header>
-    {loading && <div className="office-state" role="status">正在渲染文档…</div>}
-    {error && <div className="office-state office-error" role="alert">{error}<button type="button" className="office-btn" onClick={close}>关闭</button></div>}
-    <div className={`office-stage${fullscreen ? ' is-fullscreen' : ''}`} ref={stageRef} aria-label="文档页面">
-      {imageUrl && <img className="office-image" src={imageUrl} alt="" draggable={false} />}
+    <div className="reader-workspace">
+      <div className="reader-document">
+        {loading && <div className="office-state" role="status">正在渲染文档…</div>}
+        {error && <div className="office-state office-error" role="alert">{error}<button type="button" className="office-btn" onClick={close}>关闭</button></div>}
+        <div className={`office-stage${fullscreen ? ' is-fullscreen' : ''}`} ref={stageRef} aria-label="文档页面">
+          {imageUrl && <div className="office-slide">
+            <img className="office-image" src={imageUrl} alt="" draggable={false} />
+            {focus?.page === page && <div className="office-focus" aria-hidden="true" style={{
+              left: `${focus.box[0] * 100}%`, top: `${focus.box[1] * 100}%`, width: `${focus.box[2] * 100}%`, height: `${focus.box[3] * 100}%`,
+            }} />}
+          </div>}
+        </div>
+      </div>
+      {qaView && <PresentationQaPanel key={qaView.key} view={qaView} />}
     </div>
   </main>
 }

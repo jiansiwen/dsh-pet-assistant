@@ -21,7 +21,7 @@ import type {
   TeamSnapshot,
 } from '../renderer/types.js'
 import type { HealthBody } from './runtime-launch.ts'
-import type { CancelReceipt, SessionCommand, SessionResult, SessionSnapshot, SessionUpdate } from '../session-types.ts'
+import type { CancelReceipt, SessionCommand, SessionEntry, SessionResult, SessionSnapshot, SessionUpdate } from '../session-types.ts'
 import type { EvidenceIntakeOutcome, EvidenceIntakeRequest } from '../evidence-types.ts'
 import type { DesktopMailNotice, DesktopMailNoticeAttention, DesktopReminderDelivery } from '../companion-types.ts'
 import type { DesktopExecutionCommand, DesktopExecutionReceipt } from './desktop-task-executor.ts'
@@ -205,7 +205,8 @@ export class BridgeClient {
   private info: BridgeInfo | null = null
   private seq = 0
   private stopped = false
-  private pending = new Map<string, { resolve: (reply: ChatReply) => void; onDelta?: (text: string) => void; reset?: () => void }>()
+  private pending = new Map<string, { resolve: (reply: ChatReply) => void; onDelta?: (text: string) => void;
+    onProgress?: (entries: readonly SessionEntry[]) => void; reset?: () => void }>()
   /**
    * 宠物经 /chat 发起、后台还没推回 reply 的请求。与 pending 分开：静音或本地停止等待只解除 pending，
    * 后台可能仍在跑，「停止生成」靠这份记账才能按请求 id 定向取消它们。
@@ -258,9 +259,11 @@ export class BridgeClient {
    * 要停掉后台运行用 {@link cancelChat}（按请求 id 定向取消），回执如实区分未执行 / 取消中 / 已终止 / 未知。
    */
   async chat(text: string, assistantId?: string, signal?: AbortSignal, onDelta?: (text: string) => void, bindingId?: string,
-    options: { readonly cancelOnAbort?: boolean; readonly docKey?: string } = {}): Promise<ChatReply> {
+    options: { readonly cancelOnAbort?: boolean; readonly docKey?: string; readonly docSessionId?: string; readonly docScope?: string; readonly docQuestion?: string | null; onProgress?: (entries: readonly SessionEntry[]) => void } = {}): Promise<ChatReply> {
     const info = this.info
     if (!info) return { ok: false, error: '未连接到助理运行时：请先从托盘启动团队，或在 dsh 里说"召唤宠物"' }
+    const owner = options.docKey ? this.companionCredential('owner') : null
+    if (options.docKey && owner === null) return { ok: false, error: '文档会话需要本机桌面连接，请重新绑定桌宠后再试。' }
     const interrupted = (): ChatReply => ({ ok: false, error: signal?.aborted
       ? '已停止等待回复；后台任务是否停止仍需核对，不会自动重发'
       : '助理响应超时，请先核对后台任务状态，不会自动重发' })
@@ -274,7 +277,7 @@ export class BridgeClient {
       if (timer !== undefined) clearTimeout(timer)
       timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS)
     }
-    const replyPromise = new Promise<ChatReply>(resolve => this.pending.set(id, { resolve, onDelta, reset: arm }))
+    const replyPromise = new Promise<ChatReply>(resolve => this.pending.set(id, { resolve, onDelta, onProgress: options.onProgress, reset: arm }))
     arm()
     const onAbort = (): void => {
       this.pending.get(id)?.resolve(interrupted())
@@ -291,9 +294,10 @@ export class BridgeClient {
     try {
       const response = await fetch(`http://127.0.0.1:${info.port}/chat?token=${info.token}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(owner ? { 'x-dsh-companion-token': owner } : {}) },
         signal: abortSignal,
-        body: JSON.stringify({ id, text, assistantId, epoch: info.epoch, bindingId, ...(options.docKey === undefined ? {} : { docKey: options.docKey }) }),
+        body: JSON.stringify({ id, text, assistantId, epoch: info.epoch, bindingId, docKey: options.docKey, docSessionId: options.docSessionId, docScope: options.docScope, docQuestion: options.docQuestion,
+          docProgress: options.docKey && options.onProgress ? true : undefined }),
       })
       if (!response.ok) {
         // 明确没受理：后台没有这条请求，不必再取消。
@@ -1043,6 +1047,15 @@ export class BridgeClient {
             error: event.error,
           })
           this.pending.delete(event.id)
+        } else if (event.type === 'doc/progress') {
+          // 讲解问答的过程不是总助理原生会话的流水，也不能被当正文朗读。
+          const pending = typeof event.id === 'string' ? this.pending.get(event.id) : undefined
+          const entries = (event.payload as { entries?: readonly SessionEntry[] } | null)?.entries
+          if (pending?.onProgress && Array.isArray(entries)) {
+            pending.reset?.()
+            pending.onProgress(entries.filter(entry => entry?.kind === 'think' || entry?.kind === 'tool'))
+          }
+          continue
         } else if (event.type === 'delta' && typeof event.text === 'string') {
           // 工具调用/思考/正文任一增量都说明后台还在跑：重置该请求的等待上限。
           if (typeof event.id === 'string') this.pending.get(event.id)?.reset?.()

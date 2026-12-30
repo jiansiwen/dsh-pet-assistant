@@ -96,8 +96,7 @@ test('扩展 JSON 不复制基础字段，会话独立且权限变动强制换�
   let next = dir.update(a.assistantId, 1, draft({ description: '新的职责说明' }))
   assert.equal(next.sessionId, '会话甲', '普通修改不代替调用方决定会话轮换')
   next = dir.update(a.assistantId, next.revision, draft({ description: '新的职责说明', provider: '新提供方' }))
-  assert.equal(next.sessionId, null, '换提供方/模型必须重建会话，宿主不允许轮次中途换模型')
-  dir.setSession(a.assistantId, '新会话')
+  assert.equal(next.sessionId, '会话甲', '换提供方/模型沿用原会话，下一轮开始前切换')
   next = dir.update(a.assistantId, next.revision, draft({ capabilities: ['mail'], allowedTools: ['read'] }))
   assert.equal(next.sessionId, null)
   assert.equal(dir.get(b.assistantId)!.sessionId, '会话乙')
@@ -401,14 +400,14 @@ test('明确加额经双修订校验，配置修订增长但实际用量不清�
   assert.equal(dir.requests().find(item => item.state === 'pending')!.quotaRevision, 2)
 })
 
-test('改模型或提供方会清掉成员会话，避免带着旧模型继续请求', t => {
+test('改模型或提供方不换会话：只有本人明确新建才换', t => {
   const dir = memory(t).directory
   const member = dir.create(draft())
   dir.setSession(member.assistantId, '旧会话')
   const renamed = dir.update(member.assistantId, member.revision, draft({ displayName: '只改名' }))
   assert.equal(renamed.sessionId, '旧会话', '只改无关字段不动会话')
   const remodelled = dir.update(member.assistantId, renamed.revision, draft({ displayName: '只改名', provider: '新提供方', model: '新模型' }))
-  assert.equal(remodelled.sessionId, null, '换模型要重建会话，否则宿主会拒绝 request 阶段的模型变更')
+  assert.equal(remodelled.sessionId, '旧会话')
 })
 
 test('日额度与总额度都为 0 = 不限：用量未知也不拦请求、不生成额度申请', t => {
@@ -492,7 +491,7 @@ test('迁移 v8 到当前版本保留身份，当前版本再次打开不重跑�
   raw.prepare('INSERT INTO assistants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(old.assistantId, old.roleId, old.displayName,
     old.skinId, old.persona, old.voiceProfile, JSON.stringify(old.toolPolicy), 1, old.revision)
   const store = fixture.open()
-  assert.equal(TEAM_SCHEMA_VERSION, 17)
+  assert.equal(TEAM_SCHEMA_VERSION, 18)
   assert.equal(raw.prepare('PRAGMA user_version').get()!.user_version, TEAM_SCHEMA_VERSION)
   assert.ok(raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mail_notice_deliveries'").get())
   assert.ok(raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mail_send_intents'").get())
@@ -513,6 +512,29 @@ test('迁移 v8 到当前版本保留身份，当前版本再次打开不重跑�
   assert.equal(raw.prepare('PRAGMA schema_version').get()!.schema_version, version)
   assert.equal(raw.prepare('SELECT applied_at FROM migrations WHERE version = ?').get(TEAM_SCHEMA_VERSION)!.applied_at, migration)
   assert.throws(() => again.directory.update(old.assistantId, 7, draft()), /修订冲突/)
+})
+
+test('v17 迁移文档模型表，保留旧绑定并拒绝过期会话或模型快照', t => {
+  const f = file(t)
+  const old = f.open().directory
+  const member = old.create(draft({ capabilities: ['document'] }))
+  const assistantId = member.assistantId
+  const oldScope = 'a'.repeat(64)
+  old.setChannelSession(assistantId, oldScope, 'member-document-old')
+  f.raw().exec(`DROP TABLE member_document_models; DELETE FROM migrations WHERE version = ${TEAM_SCHEMA_VERSION}; PRAGMA user_version = 17;`)
+  const a = f.open().directory
+  const b = f.open().directory
+  assert.equal(a.getChannelSession(assistantId, oldScope), 'member-document-old')
+  assert.equal(a.getDocumentModel(assistantId, oldScope), null)
+  const pin = { assistantId, scopeKey: 'b'.repeat(64), sessionId: null }
+  const model = { provider: 'configured', model: 'sample' }
+  a.setDocumentModel(pin, member.revision, null, model)
+  assert.deepEqual(b.getDocumentModel(assistantId, pin.scopeKey), model)
+  assert.throws(() => b.setDocumentModel(pin, member.revision, null, null), /模型已变化/u)
+  b.setChannelSession(assistantId, pin.scopeKey, 'member-document-new')
+  assert.throws(() => a.setDocumentModel(pin, member.revision, model, null), /会话已变化/u)
+  assert.deepEqual(a.getDocumentModel(assistantId, pin.scopeKey), model)
+  assert.equal(a.getChannelSession(assistantId, oldScope), 'member-document-old')
 })
 
 test('两个真实 SQLite 连接共享预留与 CAS 状态，不依赖目录内存缓存', t => {

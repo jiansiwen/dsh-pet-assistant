@@ -164,7 +164,7 @@ describe('isExplicitContinue（窄匹配，只认真正在要求继续的短句�
 
 describe('isRestResume 休息恢复整句判定', () => {
   test('整句就是继续指令才认', () => {
-    for (const said of ['继续', '继续演讲', '继续讲', '你继续讲', '继续吧', '接着讲', '往下讲', '我们继续讲吧']) {
+    for (const said of ['继续', '继续演讲', '继续讲', '继续朗读', '你继续讲', '继续吧', '接着讲', '往下讲', '我们继续讲吧']) {
       assert.equal(isRestResume(said), true, said)
     }
   })

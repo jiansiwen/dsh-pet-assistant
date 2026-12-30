@@ -8,7 +8,6 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import {
   askPrompt,
-  askPromptLite,
   buildOutline,
   canOpenWithApp,
   canOutline,
@@ -16,7 +15,6 @@ import {
   detectDocIntent,
   detectSectionMarkers,
   DOC_SKIP_HOLD_MS,
-  docPreloadPrompt,
   docSpeechPlan,
   DocumentLibrary,
   explainPrompt,
@@ -186,8 +184,12 @@ describe('授权边界', () => {
     assert.equal(isInsideAuthorized('/docs/../elsewhere/机密.md', ['/docs']), false)
   })
 
-  test('大小写与分隔符不影响判断', () => {
-    assert.equal(isInsideAuthorized('D:\\Docs\\A.MD', ['d:/docs']), true)
+  test('只按本平台的路径规则识别大小写与分隔符', () => {
+    if (process.platform === 'win32') assert.equal(isInsideAuthorized('D:\\Docs\\A.MD', ['d:/docs']), true)
+    else {
+      assert.equal(isInsideAuthorized('/Docs/A.MD', ['/docs']), false)
+      assert.equal(isInsideAuthorized('/docs\\A.MD', ['/docs']), false)
+    }
   })
 
   test('搜索时给的绝对路径越界就拒绝，不去读也不去 stat', async () => {
@@ -202,6 +204,18 @@ describe('授权边界', () => {
     h.fs.link('/docs/看着在里面.md', '/elsewhere/机密.md')
     const result = await h.library.open('/docs/看着在里面.md')
     assert.equal(result.kind, 'denied', '链接的壳在授权目录里，指向的东西不在')
+    assert.equal(h.fs.readCount, 0)
+  })
+
+  test('明确选中文档只核验元数据，不解析、不走名字查找，返回真实路径', async () => {
+    const h = seeded()
+    h.fs.link('/docs/引用.md', '/docs/报告.md').link('/docs/越界.md', '/elsewhere/机密.md')
+    const found = await h.library.findPath('/docs/引用.md')
+    assert.equal(found.kind === 'found' && found.hit.path, '/docs/报告.md')
+    assert.equal((await h.library.findPath('/docs/越界.md')).kind, 'denied')
+    h.setRoots([])
+    assert.equal((await h.library.findPath('/docs/引用.md')).kind, 'denied')
+    assert.deepEqual(h.fs.listedRoots, [])
     assert.equal(h.fs.readCount, 0)
   })
 
@@ -579,13 +593,13 @@ describe('表格与公式的段落标记', () => {
     assert.equal(outline.sections[0].hasFormula, false)
   })
 
-  test('提纲如实标出不朗读的部分（表格现在照念，不标不朗读）', () => {
+  test('提纲如实标出不照念的部分（表格照念，不标）', () => {
     const table = outlineOf(buildOutline('a.md', '## 花名册\n\n| 姓名 | 部门 |\n| --- | --- |\n| 张三 | 音频 |\n'))
-    assert.doesNotMatch(describeOutline(table), /不朗读/, '表格照念，提纲不应标不朗读')
+    assert.doesNotMatch(describeOutline(table), /不照念/, '表格照念，提纲不应标不照念')
     const code = outlineOf(buildOutline('b.md', '## 实现\n\n说明。\n\n```\ncode()\n```\n'))
-    assert.match(describeOutline(code), /1\. 实现（含代码，不朗读）/, '只有代码时文案与原来逐字一致')
+    assert.match(describeOutline(code), /1\. 实现（含代码，不照念）/, '只有代码时文案与原来逐字一致')
     const formula = outlineOf(buildOutline('c.md', '## 推导\n\n$$\nx = 1\n$$\n'))
-    assert.match(describeOutline(formula), /1\. 推导（含公式，不朗读）/)
+    assert.match(describeOutline(formula), /1\. 推导（含公式，不照念）/)
   })
 })
 
@@ -649,15 +663,15 @@ describe('原文朗读：念什么、停多久', () => {
     assert.equal(plan.holdMs, 0)
   })
 
-  test('真空段（没正文、也没任何标记）：空串 + 不停，由调用方静默跳段', () => {
-    // 只有标题、没有正文的段落：念一句什么都很奇怪，直接咽掉。
+  test('只有标题、没有正文的段：念标题，不停留', () => {
+    // 章节标题直接咽掉的话，听众不知道讲到了新的一章。
     const section = sectionOf('## 只有标题\n')
     assert.equal(section.text, '')
     assert.equal(section.hasCode, false)
     assert.equal(section.hasTable, false)
     assert.equal(section.hasFormula, false)
     const plan = docSpeechPlan(section, 'source')
-    assert.equal(plan.text, '')
+    assert.equal(plan.text, '只有标题')
     assert.equal(plan.holdMs, 0)
   })
 
@@ -964,7 +978,7 @@ describe('阅读视图快照（不走缓存，每次重查授权与指纹）', (
   })
 })
 
-describe('文档预读与只发问题的追问', () => {
+describe('文档问答复用已查证的备课结果', () => {
   const shortOutline = outlineOf(buildOutline('短.md', '# 标题\n\n第一段正文。\n\n第二段正文。'))
   const longOutline = outlineOf(buildOutline('长.md',
     Array.from({ length: 10 }, (_, i) => `## 章节${i + 1}\n\n这是第${i + 1}章的正文内容。`).join('\n\n')))
@@ -974,28 +988,10 @@ describe('文档预读与只发问题的追问', () => {
     assert.equal(isShortOutline(longOutline), false, '段数超上限就算长文档')
   })
 
-  test('预读只给文档名/路径与工作区提示，不灌正文，让模型自己用工具读', () => {
-    const prompt = docPreloadPrompt('短.md', 'D:/ws/docs/短.md')
-    assert.ok(prompt.includes('D:/ws/docs/短.md'), '文档路径必须在')
-    assert.ok(prompt.includes('companion_document_read'), '让模型自己读文档')
-    assert.ok(prompt.includes('工作区'), '工作区由会话上下文给出')
-    assert.ok(prompt.includes('收到'), '读完只回收到')
-    assert.ok(!prompt.includes('第一段正文'), '不灌正文')
-    assert.ok(!prompt.includes('章节'), '也不附机械提纲')
-  })
-
-  test('预读成功后追问只发问题，并带文档路径供必要时补读', () => {
-    const prompt = askPromptLite('短.md', shortOutline, 0, '为什么限制目录？', 'D:/ws/docs/短.md')
-    assert.ok(prompt.includes('为什么限制目录？'), '问题本身要在')
-    assert.ok(prompt.includes('D:/ws/docs/短.md'), '带文档路径，没读过时可补读')
-    assert.ok(prompt.includes('companion_document_read'), '按需补读的提示保留')
-    assert.ok(!prompt.includes('第一段正文'), '不再重发该段原文')
-    assert.ok(!prompt.includes('整份文档全文'), '不再重发全文')
-  })
-
-  test('预读失败的兜底仍用附原文的旧追问', () => {
-    const prompt = askPrompt('短.md', shortOutline, 0, '为什么限制目录？')
-    assert.ok(prompt.includes('第一段正文'), '兜底附当前段原文')
-    assert.ok(prompt.includes('整份文档全文'), '短文档兜底附全文')
+  test('问答带当前段，允许只补缺的证据，不要求项目重查', () => {
+    const prompt = askPrompt('短.md', shortOutline, 0, '为什么限制目录？', 'D:/ws/docs/短.md')
+    assert.match(prompt, /第一段正文/u)
+    assert.match(prompt, /优先复用这条会话已核实的备课结果/u)
+    assert.match(prompt, /材料不足时用 companion_document_read 补读所需段落/u)
   })
 })

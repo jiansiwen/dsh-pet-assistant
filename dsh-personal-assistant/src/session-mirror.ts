@@ -4,7 +4,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { BridgeAgent } from './bridge.ts'
 import type { SessionCommand, SessionEntry, SessionModel, SessionResult, SessionSnapshot, SessionUpdate } from '../../dsh-pet/src/session-types.ts'
 
-export type { SessionCommand, SessionResult, SessionUpdate } from '../../dsh-pet/src/session-types.ts'
+export type { SessionCommand, SessionEntry, SessionResult, SessionUpdate } from '../../dsh-pet/src/session-types.ts'
 
 /** 原始日志序号只用于条目与分页；cursor 是包含运行状态变化的绑定内版本。 */
 export interface MirrorEvent {
@@ -43,8 +43,14 @@ export class SessionProjection {
   private readonly provisional = new Set<string>()
   private readonly removed = new Set<string>()
   private turn: number | undefined
+  private stream: { id: string; turn: number; step: number; seq: number; index: number } | null = null
+  private streamRevision = -1
+  private readonly includeText: boolean
+
+  constructor(includeText = true) { this.includeText = includeText }
 
   private put(entry: SessionEntry, provisional = false): void {
+    if (!this.includeText && entry.kind === 'text') return
     if (provisional) this.provisional.add(entry.id)
     else this.provisional.delete(entry.id)
     this.removed.delete(entry.id)
@@ -63,6 +69,26 @@ export class SessionProjection {
   }
 
   discardLive(): void { for (const id of this.provisional) this.remove(id) }
+
+  /** 正式消息先于终止帧提交；未提交的条目在流结束或重试时撤下。 */
+  observeStream(frame: AssistantStreamFrame, seq: number): void {
+    if (frame.type === 'start') {
+      if (frame.revision <= this.streamRevision) return
+      this.streamRevision = frame.revision
+      this.discardLive()
+      this.stream = { id: frame.attemptId, turn: frame.turn, step: frame.step, seq, index: -1 }
+      return
+    }
+    const stream = this.stream
+    if (!stream || stream.id !== frame.attemptId) return
+    if (frame.type === 'end') {
+      this.discardLive()
+      this.stream = null
+    } else if (frame.index > stream.index) {
+      stream.index = frame.index
+      this.chunk(stream.turn, stream.step, stream.seq, record(frame.chunk), true)
+    }
+  }
 
   chunk(turn: number, step: number, seq: number, chunk: RecordValue, provisional = false): void {
     const kind = chunk.type === 'text-delta' ? 'text' : chunk.type === 'reasoning-delta' ? 'think' : null
@@ -94,6 +120,7 @@ export class SessionProjection {
       if (sourceKind !== '' && sourceKind !== 'user') return
       this.put({ id: `user:${text(d.id) || seq}`, seq, turn, role: 'user', kind: 'text', text: visible(d.content), streaming: false })
     } else if (event.type === 'assistant/chunk' && turn !== undefined && step !== undefined) {
+      if (this.stream && d.turn === this.stream.turn && step === this.stream.step) return
       const chunk = record(d.chunk)
       this.chunk(turn, step, seq, chunk)
       if (chunk.type === 'finish') this.finish(turn, prefix)
@@ -210,8 +237,6 @@ export class SessionMirror {
   private modelError: string | undefined
   private modelsAt = -Infinity
   private modelsPending: Promise<void> | null = null
-  private stream: { id: string; turn: number; step: number; seq: number; index: number } | null = null
-  private streamRevision = -1
   private metadataKey = ''
   private first = true
   private hasMore = false
@@ -238,27 +263,10 @@ export class SessionMirror {
 
   /** 片段不入宿主日志；等下一拍发布，同一步正式消息仍以宿主日志为准。 */
   observeStream(frame: AssistantStreamFrame, seq: number): void {
-    if (frame.type === 'start') {
-      if (frame.revision <= this.streamRevision) return
-      this.streamRevision = frame.revision
-      this.projection.discardLive()
-      this.stream = { id: frame.attemptId, turn: frame.turn, step: frame.step, seq, index: -1 }
-      return
-    }
-    const stream = this.stream
-    if (!stream || stream.id !== frame.attemptId) return
-    if (frame.type === 'end') {
-      // Bridge 已扫描先于终止帧提交的正式日志。余下的条目是失败重试或没有提交的预览。
-      this.projection.discardLive()
-      this.stream = null
-    } else if (frame.index > stream.index) {
-      stream.index = frame.index
-      this.projection.chunk(stream.turn, stream.step, stream.seq, record(frame.chunk), true)
-    }
+    this.projection.observeStream(frame, seq)
   }
 
   observe(event: MirrorEvent, index: number): void {
-    if (event.type === 'assistant/chunk' && this.stream && event.data.turn === this.stream.turn && event.data.step === this.stream.step) return
     this.projection.apply(event, index)
     if (event.type === 'session/title') this.title = text(event.data.title)
     if (event.type === 'request/header') {

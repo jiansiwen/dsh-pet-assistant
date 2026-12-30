@@ -48,6 +48,8 @@ export const DOC_THINKING_ACKS: readonly string[] = [
   '稍等，我看看。',
 ]
 
+export const DOC_FOLLOWUP_ACKS: readonly string[] = ['还有其他问题吗？']
+
 export const DOC_RESUME_ACKS: readonly string[] = [
   '没其他问题，那我就继续了。',
 ]
@@ -87,6 +89,6 @@ export function pickPhrase(list: readonly string[], random: () => number = Math.
 export function fixedPhrases(): string[] {
   return [...new Set([
     ...WAKE_GREETINGS, ...INTERRUPT_ACKS, ...LOCAL_ACKS,
-    ...DOC_STOP_ACKS, ...DOC_THINKING_ACKS, ...DOC_RESUME_ACKS, ...DOC_CONTINUE_ACKS,
+    ...DOC_STOP_ACKS, ...DOC_THINKING_ACKS, ...DOC_FOLLOWUP_ACKS, ...DOC_RESUME_ACKS, ...DOC_CONTINUE_ACKS,
   ])]
 }

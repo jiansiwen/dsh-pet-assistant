@@ -42,8 +42,8 @@ import { spawn } from 'node:child_process'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Agent, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { ActionProposal, MemberConfig, Task, TaskStatus, TeamEvent, TeamEventType } from './team-domain.ts'
-import type { TeamService, CancelReceipt } from './team.ts'
-import { documentSessionScope } from './member-runtime.ts'
+import { DOCUMENT_TASK_ORIGIN, type TeamService, type CancelReceipt } from './team.ts'
+import type { DocProgressSink, DocumentTurn } from './member-runtime.ts'
 import { ApprovalError, ApprovalService } from './approval.ts'
 import type { ReportApprovalService, ReportAutoPublishResult, ReportProposal } from './report-approval.ts'
 import type { AssistantApprovalService, AssistantProposal, AssistantSubmission } from './assistant-approval.ts'
@@ -53,6 +53,7 @@ import type { WorkbenchHandler } from './workbench.ts'
 import type { IntakeResult } from './evidence-intake.ts'
 import { CompanionError, type CompanionRuntimePort, type CompanionSubject } from './companion-contract.ts'
 import { DesktopCommands } from './desktop-commands.ts'
+import { isDocumentFingerprint } from './document-dialog.ts'
 
 /** 桥接感知到的最小 agent 形状（注入主会话用；团队委派需要完整 Agent）。 */
 export interface BridgeAgent {
@@ -153,6 +154,8 @@ export type BridgeEventType =
   | 'subassistant-report'
   /** 成员会话实时进度：只读投影，供桌宠在成员头顶显示，不持有 DSH 写句柄。 */
   | 'member/progress'
+  /** 专用文档追问的过程快照：id 为确切桌宠 requestId，payload.entries 仅有思考或工具。 */
+  | 'doc/progress'
   | TeamEventType
 
 /**
@@ -268,11 +271,6 @@ export interface SessionBridgeOptions {
   onEvent?: (event: BridgeEvent) => void
   /** 「从桌面开始会话」的宿主能力；缺省时 /session/start 如实回 agents-unavailable。 */
   sessionHost?: SessionHost
-  /**
-   * 成员/文档会话的工作区解析器。文档会话 scope 要把 cwd 进键，
-   * 必须与成员会话实际落的工作区同一口径，否则"换工作区新开"会判错。
-   */
-  cwd?: () => string | undefined
   onMemberOwnerText?(assistantId: string, sessionId: string, requestId: string, text: string): void
   /**
    * 外部证据收件（桌面壳 → 插件）：已确认的会议纪要、用户主动记录的窗口文本。
@@ -356,6 +354,12 @@ function firstArgument(args: unknown): string {
 function truncateArg(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > 80 ? `${flat.slice(0, 79)}…` : flat
+}
+const DOC_PROGRESS_TEXT_LIMIT = 4_000
+function docProgressExcerpt(text: string): string {
+  if (text.length <= DOC_PROGRESS_TEXT_LIMIT) return text
+  const marker = '\n…（已截断）'
+  return text.slice(0, DOC_PROGRESS_TEXT_LIMIT - marker.length).replace(/[\uD800-\uDBFF]$/u, '') + marker
 }
 const EVENT_RETENTION = 512
 /** 取消相关的请求 id 记账上限：只为回执服务，不能无限增长。 */
@@ -1186,12 +1190,13 @@ export class SessionBridge {
       return
     }
 
-    if (payload.stopReason === 'member-busy') {
+    const documentTask = typeof payload.taskId === 'string' && this.team?.getTask(payload.taskId)?.originChannel === DOCUMENT_TASK_ORIGIN
+    if (payload.stopReason === 'member-busy' || (documentTask && payload.status !== 'done')) {
       this.push({
         type: 'reply',
         id: requestId,
         ok: false,
-        error: text || '成员正在处理其他请求，请稍后重试',
+        error: text || (documentTask ? '未能完成文档请求' : '成员正在处理其他请求，请稍后重试'),
         attribution: 'task',
         assistantId: typeof payload.assistantId === 'string' ? payload.assistantId : undefined,
         displayName: typeof payload.displayName === 'string' ? payload.displayName : undefined,
@@ -1458,21 +1463,26 @@ export class SessionBridge {
   }
 
   /** 宠物消息入口：串行排队，前一条结算后才注入下一条，不再踢掉未完成的请求。 */
-  enqueueChat(requestId: string, text: string, assistantId?: string, docScope?: string): void {
+  enqueueChat(requestId: string, text: string, assistantId?: string, document?: DocumentTurn, docProgress = false): void {
     if (this.closed) {
       this.push({ type: 'reply', id: requestId, ok: false, error: '助理已停止' })
       return
     }
     const member = assistantId ? this.team?.resolveByName(assistantId) ?? this.team?.member(assistantId) : null
-    if (assistantId && !member) {
-      this.push({ type: 'reply', id: requestId, ok: false, error: `没有叫「${assistantId}」的成员，也不会替你换人` })
+    if ((assistantId || document) && !member) {
+      this.push({ type: 'reply', id: requestId, ok: false, error: document ? '请选择可用的文档讲解成员；未发送到主会话'
+        : `没有叫「${assistantId}」的成员，也不会替你换人` })
       return
     }
-    // 委派给成员就走成员独立会话；teamAgent 未注入时回退主会话作父身份，
+    // 委派给成员就走成员独立会话；桌宠绑定的主会话就是本次委派的父身份，
     // 不让委派落回总助理会话（否则子助理没有自己的会话记录）。
     if (member && this.team && (this.teamAgent ?? this.agent)) {
-      const running = this.runTeamTask(requestId, text, member, docScope)
+      const running = this.runTeamTask(requestId, text, member, document, docProgress)
       this.inflightTasks.set(requestId, running)
+      return
+    }
+    if (document) {
+      this.push({ type: 'reply', id: requestId, ok: false, error: '桌面讲解成员会话不可用；未发送到主会话' })
       return
     }
     if (this.queue.length >= MAX_PENDING_REQUESTS) {
@@ -1489,19 +1499,19 @@ export class SessionBridge {
   }
 
   /** 点名成员：建任务 → 子代理执行 → 用 run.result 归属回复。 */
-  private runTeamTask(requestId: string, text: string, member: MemberConfig, docScope?: string): Promise<void> {
+  private runTeamTask(requestId: string, text: string, member: MemberConfig, document: DocumentTurn | undefined, docProgress: boolean): Promise<void> {
     const team = this.team
-    const parent = this.teamAgent ?? (this.agent as unknown as Agent | null)
+    const parent = (this.agent as unknown as Agent | null) ?? this.teamAgent
     if (!team || !parent) return Promise.resolve()
-    if (member.enabled && !docScope) {
+    if (member.enabled && !document) {
       try { this.options.onMemberOwnerText?.(member.assistantId, String(parent.id), requestId, text) } catch { /* 不影响本人交给成员的请求 */ }
     }
     const task = team.submitTask({
       goal: text,
       ownerId: member.assistantId,
-      toolScope: member.toolPolicy.mode,
+      toolScope: document ? 'read-only' : member.toolPolicy.mode,
       originRequestId: requestId,
-      originChannel: 'desktop-pet',
+      originChannel: document ? DOCUMENT_TASK_ORIGIN : 'desktop-pet',
     })
     rememberBounded(this.requestTasks, requestId, task.taskId)
     this.push({
@@ -1514,9 +1524,20 @@ export class SessionBridge {
       status: task.status,
       payload: { goal: task.goal },
     })
+    const mirror = this.mirror
+    const onDocProgress: DocProgressSink | undefined = document && docProgress ? snapshot => {
+      if (!mirror.isActive() || this.team !== team || this.requestTasks.get(requestId) !== task.taskId || this.cancelledRequests.has(requestId)) return
+      // 快照会重复发送；只裁剪可见预览，工具身份、状态和真实会话日志不变。
+      const entries = snapshot.map(entry => {
+        const text = docProgressExcerpt(entry.text)
+        const result = entry.result === undefined ? undefined : docProgressExcerpt(entry.result)
+        return text === entry.text && result === entry.result ? entry : { ...entry, text, result }
+      })
+      this.push({ type: 'doc/progress', id: requestId, payload: { entries } })
+    } : undefined
     const signal = new AbortController().signal
     return team
-      .runTask(task.taskId, parent, signal, docScope)
+      .runTask(task.taskId, parent, signal, document, onDocProgress)
       .then(() => undefined)
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
@@ -1929,7 +1950,10 @@ export class SessionBridge {
     try {
       const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
       // 会议纪要整理会携带较长的转写文本，单独放宽请求体上限，不放大其余接口。
-      const bodyLimit = url.pathname === '/companion/v1/members/meeting-minutes' ? 512_000 : 65_536
+      // 讲解备课带一页画面（压过的 JPEG），同样单独放宽，且先核凭据再读这么大的请求体。
+      const scripting = url.pathname === '/companion/v1/members/doc-script'
+      if (scripting && subject !== 'owner') { this.respond(response, 403, { ok: false, code: 'FORBIDDEN', error: '备课只接受本机所有者凭据' }); return }
+      const bodyLimit = scripting ? 9_000_000 : url.pathname === '/companion/v1/members/meeting-minutes' ? 512_000 : 65_536
       const body = hasBody ? JSON.parse(await this.readBody(request, bodyLimit)) as unknown : null
       const result = await runtime.request(request.method ?? 'GET', url.pathname, body, subject, url.searchParams)
       this.respond(response, result.status, result.body)
@@ -2116,6 +2140,12 @@ export class SessionBridge {
           epoch?: string
           bindingId?: string
           docKey?: string
+          docPrepare?: boolean
+          docProgress?: boolean
+          docScope?: string
+          docSessionId?: string
+          docFingerprint?: string
+          docQuestion?: string | null
         }
         if (body.bindingId !== undefined && body.bindingId !== this.mirror.bindingId) {
           this.respond(response, 409, { error: 'stale binding' })
@@ -2140,8 +2170,31 @@ export class SessionBridge {
           this.respond(response, 429, { error: 'too many pending requests' })
           return
         }
-        const docScope = typeof body.docKey === 'string' && body.docKey.trim() ? documentSessionScope(body.docKey.trim(), this.options.cwd?.()) : undefined
-        this.enqueueChat(requestId, text, typeof body.assistantId === 'string' ? body.assistantId : undefined, docScope)
+        const assistantId = typeof body.assistantId === 'string' ? body.assistantId : undefined
+        let document: DocumentTurn | undefined
+        if (body.docKey !== undefined || body.docPrepare === true || body.docProgress === true || body.docScope !== undefined || body.docSessionId !== undefined
+          || body.docFingerprint !== undefined || body.docQuestion !== undefined) {
+          if (!this.verifyToken(this.presentedCompanionToken(request), this.companionOwnerToken)) {
+            this.respond(response, 403, { error: '文档会话只接受已配对的桌宠' })
+            return
+          }
+          const bindingId = this.currentDesktopBinding()
+          if (!bindingId || body.bindingId !== bindingId) { this.respond(response, 409, { error: 'stale binding' }); return }
+          if (!assistantId || typeof body.docKey !== 'string' || !path.isAbsolute(body.docKey) || body.docKey.length > 2048) {
+            this.respond(response, 400, { error: '请在桌宠打开已授权的文档，并选择具备文档讲解能力的成员' })
+            return
+          }
+          if ((body.docSessionId !== undefined && (typeof body.docSessionId !== 'string' || !body.docSessionId || body.docSessionId.length > 256))
+            || (body.docScope !== undefined && (typeof body.docScope !== 'string' || !/^[a-f0-9]{64}$/u.test(body.docScope)))
+            || (body.docFingerprint !== undefined && (body.docPrepare !== true || !isDocumentFingerprint(body.docFingerprint)))
+            || (body.docQuestion != null && (typeof body.docQuestion !== 'string' || !body.docQuestion.trim() || body.docQuestion.length > 8_000))) {
+            this.respond(response, 400, { error: '文档会话、版本或问题标记无效' })
+            return
+          }
+          document = { path: body.docKey, bindingId, mode: body.docPrepare === true ? 'prepare' : 'question',
+            scopeKey: body.docScope, sessionId: body.docSessionId, fingerprint: body.docFingerprint, question: body.docQuestion }
+        }
+        this.enqueueChat(requestId, text, assistantId, document, body.docProgress === true)
         this.respond(response, 200, { accepted: true, requestId, epoch: this.epoch })
       } catch (error) {
         const message = error instanceof Error ? error.message : 'malformed body'

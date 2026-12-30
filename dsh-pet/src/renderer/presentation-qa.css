@@ -1,0 +1,72 @@
+/* 问答与正文同屏，各自滚动；收起时只留下右侧窄条。 */
+.reader-workspace { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.reader-document { position: relative; isolation: isolate; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+
+.office-shell {
+  --pqa-paper: #1b2026; --pqa-bar: #181c21; --pqa-ink: #e8edf2;
+  --pqa-muted: #9fb0bd; --pqa-line: #3c4650; --pqa-accent: #adc8ff; --pqa-tint: #293b59; --pqa-error: #ffb8ae;
+}
+.dv-root {
+  --pqa-paper: #fff; --pqa-bar: #f8f9fa; --pqa-ink: #1f2933;
+  --pqa-muted: #52606d; --pqa-line: #c4cdd5; --pqa-accent: #1d4f91; --pqa-tint: #e3edff; --pqa-error: #9b1c1c;
+}
+
+.pqa-trigger { display: flex; align-items: center; gap: 6px; flex: none; }
+.pqa-trigger-error { color: var(--pqa-error); max-width: 23vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pqa-rail {
+  position: relative; align-items: flex-start; padding: 8px 3px;
+  background: var(--pqa-bar); border-inline-start: 1px solid var(--pqa-line);
+}
+.pqa-rail .pqa-btn { width: 22px; height: 26px; padding: 0; font-size: 20px; line-height: 1; }
+.pqa-rail .pqa-trigger-error {
+  position: absolute; z-index: 1; inset-inline-end: 100%; inset-block-start: 8px;
+  width: max-content; max-width: min(16rem, calc(100vw - 32px)); padding: 5px 8px;
+  background: var(--pqa-bar); border: 1px solid var(--pqa-line); white-space: normal; overflow-wrap: anywhere;
+}
+.pqa-btn {
+  padding: 5px 10px; font: inherit; white-space: nowrap; cursor: pointer;
+  color: var(--pqa-ink); background: var(--pqa-bar); border: 1px solid var(--pqa-line); border-radius: 6px;
+}
+.pqa-btn:hover:not(:disabled), .pqa-btn[aria-expanded='true'], .pqa-primary { background: var(--pqa-tint); color: var(--pqa-accent); }
+.pqa-btn:disabled, .pqa-btn[aria-disabled='true'] { opacity: .55; cursor: default; }
+.pqa-btn:focus-visible, .pqa-panel textarea:focus-visible, .pqa-panel summary:focus-visible, .pqa-scroll:focus-visible {
+  outline: 2px solid var(--pqa-accent); outline-offset: 2px;
+}
+
+.pqa-panel {
+  flex: 0 0 calc(100% / 3); min-width: min(15rem, 45%); min-height: 0;
+  display: flex; flex-direction: column; overflow: auto;
+  color: var(--pqa-ink); background: var(--pqa-paper); border-inline-start: 1px solid var(--pqa-line);
+  --pqa-gutter: clamp(8px, 1.2vw, 16px);
+}
+.pqa-header, .pqa-footer { flex: none; padding: 12px var(--pqa-gutter); background: var(--pqa-bar); }
+.pqa-header { border-bottom: 1px solid var(--pqa-line); }
+.pqa-footer { border-top: 1px solid var(--pqa-line); }
+.pqa-actions, .pqa-compose, .pqa-playback-row { display: flex; align-items: center; gap: 8px; }
+.pqa-actions, .pqa-playback-row, .pqa-compose { flex-wrap: wrap; }
+.pqa-actions h2 { font-size: 16px; margin: 0 auto 0 0; }
+.pqa-playback { padding: 6px var(--pqa-gutter); background: var(--pqa-tint); color: var(--pqa-accent); }
+.pqa-playback strong { font-weight: 600; }
+.pqa-playback span { overflow-wrap: anywhere; }
+.pqa-scroll {
+  flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain;
+  padding: 14px var(--pqa-gutter) 24px;
+}
+.pqa-scroll:focus-visible { outline-offset: -3px; }
+.pqa-scroll h3 { color: var(--pqa-muted); font-size: 13px; margin: 0 0 4px; }
+.pqa-scroll p, .pqa-process pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pqa-question { margin-bottom: 16px; }
+.pqa-question p { font-size: 16px; margin: 0; }
+.pqa-response { margin-top: 20px; }
+.pqa-response p { font-size: 15px; line-height: 1.7; margin: 0; }
+.pqa-response mark { color: inherit; background: var(--pqa-tint); box-shadow: inset 0 -2px var(--pqa-accent); }
+.pqa-note { color: var(--pqa-muted); }
+.pqa-process { border-bottom: 1px solid var(--pqa-line); }
+.pqa-process summary { color: var(--pqa-muted); padding: 7px 0; cursor: pointer; overflow-wrap: anywhere; }
+.pqa-process-status { margin-left: 12px; color: var(--pqa-accent); }
+.pqa-process pre { margin: 0 0 8px; padding: 8px 10px; background: var(--pqa-bar); font-size: 13px; }
+.pqa-compose textarea {
+  flex: 1 1 7rem; min-width: 0; resize: none; padding: 8px 10px; font: inherit;
+  background: var(--pqa-paper); color: var(--pqa-ink); border: 1px solid var(--pqa-line); border-radius: 6px;
+}
+.pqa-error { color: var(--pqa-error); margin: 0 0 6px; overflow-wrap: anywhere; }

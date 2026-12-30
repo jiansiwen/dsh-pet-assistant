@@ -22,8 +22,8 @@ import { dockDragPosition, dockEdge, dockPosition, dockStatusTone, type DockEdge
 import DockedPet from './DockedPet.js'
 import { PET_WIDTH } from './pet-metrics.js'
 import { HOVER_CLOSE_MS, HOVER_OPEN_MS, hoverActions, initialHover, reduceHover, type HoverEventKind } from './hover-toolbar.js'
-import { CONTINUOUS_IDLE_TIMEOUT_MS, DOC_QUESTION_WINDOW_MS, VoiceConversation, isDocEndCommand, isNarrationEcho, isNextSectionCommand, isVoiceStop, planInterruptInput, plausibleDirectQuestion, preferInterruptTranscript } from '../voice-conversation.ts'
-import { isExplicitContinue, isRestResume } from '../main/followup-window.ts'
+import { CONTINUOUS_IDLE_TIMEOUT_MS, DocQuestionWindow, VoiceConversation, handRaise, isDocEndCommand, isNarrationEcho, isNextSectionCommand, isStandaloneInterrupt, isVoiceStop, looksLikeDocQuestion, planInterruptInput, plausibleDirectQuestion, preferDocQuestionTranscript, preferInterruptTranscript } from '../voice-conversation.ts'
+import { isRestResume } from '../main/followup-window.ts'
 import type { SessionEntry, SessionSnapshot, VoiceTurn } from '../session-types.js'
 import {
   clearStageHitboxes,
@@ -888,9 +888,8 @@ export default function App() {
   /** 正在进行的听写是不是口令门禁那一种（插话交接 / 口令后续听）。唤醒接管时只撤这一种。 */
   const gatedListeningRef = useRef(false)
   /** 口令打断后的提问状态：6 秒无有效语音自动续讲；回答结束后则无限等待明确指令。 */
-  const questionWindowRef = useRef<{ timer: number; autoResume: boolean; sessionId: string | null } | null>(null)
-  /** 当前回答是否已经开过续听，避免状态更新重复开麦。 */
-  const answerWindowTurnRef = useRef<string | null>(null)
+  const questionWindowRef = useRef<DocQuestionWindow | null>(null)
+  const docQaAwaitingRef = useRef(false)
   /** 休息模式：无限期停讲、不听提问，只认整句"继续演讲"恢复（参会人互相讨论时用）。 */
   const restingRef = useRef(false)
   const [resting, setResting] = useState(false)
@@ -898,6 +897,9 @@ export default function App() {
   const narrationTextRef = useRef('')
   /** 当前文档讲解会话；新 session/idle 必须清掉上一场的口令过滤与休息状态。 */
   const docSessionRef = useRef<string | null>(null)
+  const docNarratingRef = useRef(false)
+  /** 正在讲的那位叫什么：听众喊他的名字也算要提问。 */
+  const presenterNameRef = useRef('')
   /** 角色是否正在出声：念稿回声门禁只在出声时成立。 */
   const speakingRef = useRef(false)
   /** 讲解快捷键回读与注册状态（文档设置页用；false = 被占用）。 */
@@ -923,7 +925,11 @@ export default function App() {
    * 也不该拦 —— 那条链的停止入口是「停止讲解」和朗读横条。
    */
   const [docState, setDocState] = useState<DocState>({ kind: 'idle' })
-  const [docQa, setDocQa] = useState<DocQaState>({ visible: false, assistantId: null, displayName: '', status: 'idle', answerWindowOpen: false, turns: [] })
+  const [docQa, setDocQa] = useState<DocQaState>({ visible: false, documentSessionId: null, assistantId: null, displayName: '', status: 'idle', answerWindowOpen: false, turns: [] })
+  const [docQaInput, setDocQaInput] = useState('')
+  const [docQaError, setDocQaError] = useState('')
+  const [docQaSending, setDocQaSending] = useState(false)
+  const docQaPending = useRef<{ sessionId: string } | null>(null)
   const [docRoots, setDocRoots] = useState<DocRoots>({ roots: [], recent: [] })
   const [docBusy, setDocBusy] = useState(false)
   const [docResults, setDocResults] = useState<Array<{ text: string; error: boolean }>>([])
@@ -983,6 +989,7 @@ export default function App() {
   positionsRef.current = positions
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const docQaInputRef = useRef<HTMLTextAreaElement | null>(null)
   const noopInputRef = useRef<HTMLTextAreaElement | null>(null)
   const interactiveRef = useRef(false)
   const dragCleanupRef = useRef<(() => void) | null>(null)
@@ -1296,11 +1303,8 @@ export default function App() {
     showToast(`子助理汇报（${report.displayName || report.assistantId}）：${text}`)
   }), [])
   useEffect(() => window.petApi.onDocQa(state => {
-    if (!state.answerWindowOpen) {
-      if (questionWindowRef.current !== null) window.clearTimeout(questionWindowRef.current.timer)
-      questionWindowRef.current = null
-      answerWindowTurnRef.current = null
-    }
+    // 侧栏可见性与语音问题窗口独立。刚展开侧栏的 answerWindowOpen=false 不是收音结束。
+    docQaAwaitingRef.current = state.answerWindowOpen
     setDocQa(state)
   }), [])
   useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
@@ -1365,7 +1369,7 @@ export default function App() {
   }, [stageVisible, settingsPage, quotaPending])
 
   // 对话框或设置打开时不再竞争空间；收起、隐藏和改变缩放也必须清掉旧计时和锚点。
-  const hoverAvailable = hoverEnabled && stageVisible && !panelOpen && settingsPage === null && docked === null
+  const hoverAvailable = hoverEnabled && stageVisible && !panelOpen && !docQa.visible && settingsPage === null && docked === null
   useLayoutEffect(() => {
     resetHover(hoverAvailable)
     return () => clearTimeout(hoverTimer.current)
@@ -1416,8 +1420,15 @@ export default function App() {
    * 会议按钮只把人带到会议页 —— 开始录音需要本人同意，不能让一个悬停按钮替他点掉。
    */
   const runHoverAction = useCallback((id: 'chat' | 'meeting' | 'todo' | 'report' | 'settings') => {
+    const presenterChat = hoverBar?.id !== undefined && hoverBar.id === presentingIdRef.current
     resetHover(hoverAvailable)
-    if (id === 'chat') { setSettingsPage(null); setPanelOpen(true); return }
+    if (id === 'chat') {
+      setSettingsPage(null)
+      const doc = docSessionRef.current
+      if (doc && presenterChat) window.petApi.showDocQa(doc)
+      else setPanelOpen(true)
+      return
+    }
     if (id === 'settings') { setSettingsPage('settings'); return }
     if (id === 'meeting') { setSettingsPage('meeting'); return }
     if (id === 'todo') {
@@ -1427,7 +1438,7 @@ export default function App() {
     }
     void window.petApi.openReportWorkbench().then(result => { if (!result.ok) showToast('日报工作台未能打开') })
       .catch(() => showToast('日报工作台未能打开'))
-  }, [hoverAvailable, resetHover, showToast])
+  }, [hoverBar?.id, hoverAvailable, resetHover, showToast])
 
   useEffect(() => {
     const stopSettings = window.petApi.onSettingsOpen(setSettingsPage)
@@ -1469,10 +1480,9 @@ export default function App() {
     if (mirror.error) showToast(mirror.error)
   }, [mirror.error, showToast])
 
-  // 选宠物只切换舞台锚点，不改变原生会话绑定或发送对象。
-  const handleSelect = useCallback((assistantId: string) => {
-    setSelectedId(assistantId)
-  }, [])
+  const presentingIdRef = useRef<string | null>(null)
+  // 点头像只选锚点（也是拖起的入口）；打开问答必须明确点「提问/聊天」。
+  const handleSelect = useCallback((assistantId: string) => setSelectedId(assistantId), [])
 
   /**
    * 拖拽结束落位置。**这里是"是否吸附"的唯一判定点** —— 不改拖拽逻辑本身，只在收尾时看一眼。
@@ -1494,7 +1504,6 @@ export default function App() {
     setDocked({ id, edge })
   }, [cast, docked, selectedId])
 
-  const presentingIdRef = useRef<string | null>(null)
   const handlePersist = useCallback((assistantId: string, x: number, y: number) => {
     // 演讲期间允许临时移动，但不触发贴边隐藏，也不覆写平时保存的桌面坐标。
     if (presentingIdRef.current === assistantId) return
@@ -1528,18 +1537,28 @@ export default function App() {
   const asrDeltaText = useRef('')
   /** 当前听写请求；旧 ASR 增量/回执不得写进新输入框或释放新麦克风。 */
   const activeAsrRequestId = useRef('')
+  const activeCapture = useRef<AbortController | null>(null)
+  const cancelDictation = useCallback(() => {
+    dictationCancelled.current = true
+    ++dictationGeneration.current
+    listeningRef.current = gatedListeningRef.current = false
+    setListening(false)
+    activeCapture.current?.abort()
+    activeCapture.current = null
+    const requestId = activeAsrRequestId.current
+    activeAsrRequestId.current = ''
+    if (requestId) void window.petApi.asrTranscribe(requestId, '').catch(() => undefined)
+  }, [])
   const stopContinuous = useCallback((stopSpeech = true) => {
     const active = conversation.active
     conversation.stop()
-    ++dictationGeneration.current
-    dictationCancelled.current = true
+    cancelDictation()
     voiceRoundRef.current = false
     clearTimeout(continuousTimer.current)
     clearTimeout(idleTimer.current)
     setContinuousActive(false)
-    stopDictation()
     if (active && stopSpeech) window.petApi.stopSpeech()
-  }, [conversation])
+  }, [conversation, cancelDictation])
   const syncContinuous = useCallback((resume: boolean) => {
     setContinuousActive(conversation.active)
     if (!conversation.active) {
@@ -1623,6 +1642,16 @@ export default function App() {
       if (!voiceTurn && conversation.active) stopContinuous()
       if (!text) {
         if (voiceTurn) stopContinuous(false)
+        return
+      }
+      // 结束讲解不排进聊天队列：即使读者还在生成回答，也要立即止声、退场。
+      if (docSessionRef.current !== null && isDocEndCommand(text)) {
+        voiceRoundRef.current = false
+        try {
+          const result = await window.petApi.docEnd(text)
+          if (result.ok) setInput(draft => draft.trim() === text ? '' : draft)
+          showToast(result.reply ?? result.error ?? '结束讲解未完成')
+        } catch { showToast('结束讲解未完成，请关闭阅读窗口') }
         return
       }
       if (busyRef.current) {
@@ -1833,48 +1862,38 @@ export default function App() {
     [snapshot],
   )
 
+  const followupWindowRef = useRef<DocQuestionWindow | null>(null)
   const clearQuestionWindow = useCallback(() => {
     if (questionWindowRef.current !== null) {
       window.clearTimeout(questionWindowRef.current.timer)
       questionWindowRef.current = null
     }
+    followupWindowRef.current = null
   }, [])
 
-  /** 重置 6 秒等待；只有用户开口或有效识别文本才调用，空识别/回声/杂音不续期。 */
+  /** 只有明确打断/唤醒才开窗；即使周围一直有人说话，也不能无限延期。 */
   const armQuestionWindow = useCallback(() => {
     const current = questionWindowRef.current
-    if (current === null || !current.autoResume || current.timer !== 0 || speakingRef.current) return
+    if (current === null || current.timer !== 0 || speakingRef.current) return
+    const delay = current.waitForSpeech(performance.now())
+    if (delay === null) return
     const sessionId = current.sessionId
     current.timer = window.setTimeout(() => {
       if (questionWindowRef.current !== current || docSessionRef.current !== sessionId || exitingRef.current) return
       questionWindowRef.current = null
-      dictationCancelled.current = true
-      dictationGeneration.current += 1
-      stopDictation()
-      void window.petApi.docResume('timeout').catch(() => undefined)
-    }, DOC_QUESTION_WINDOW_MS)
-  }, [])
-
-  const resetQuestionWindow = useCallback(() => {
-    const current = questionWindowRef.current
-    if (current === null || !current.autoResume) return
-    window.clearTimeout(current.timer)
-    current.timer = 0
-    armQuestionWindow()
-  }, [armQuestionWindow])
+      cancelDictation()
+      if (current.autoResume) void window.petApi.docResume('timeout').catch(() => undefined)
+    }, delay)
+  }, [cancelDictation])
 
   /** 口令打断后进入“等提问”状态：等当前应答说完，再开始 6 秒计时。 */
-  const openQuestionWindow = useCallback(() => {
+  const openQuestionWindow = useCallback((autoResume = true, maxWaitMs?: number) => {
     clearQuestionWindow()
-    questionWindowRef.current = { timer: 0, autoResume: true, sessionId: docSessionRef.current }
+    const prompt = new DocQuestionWindow(docSessionRef.current, autoResume, maxWaitMs)
+    questionWindowRef.current = prompt
     armQuestionWindow()
+    return prompt
   }, [clearQuestionWindow, armQuestionWindow])
-
-  /** 回答结束后无限等待明确指令，不自动续讲。 */
-  const openAnswerWindow = useCallback(() => {
-    clearQuestionWindow()
-    questionWindowRef.current = { timer: 0, autoResume: false, sessionId: docSessionRef.current }
-  }, [clearQuestionWindow])
 
   /**
    * 第三个参数只在外放插话（M1-05）时给：插话检测器检出用户开口后，把检出点之前的预滚动音频
@@ -1895,8 +1914,12 @@ export default function App() {
       return
     }
     const token = ++dictationGeneration.current
+    const capture = new AbortController()
+    activeCapture.current = capture
+    const documentSession = gateInterrupt ? docSessionRef.current : null
     // 停止连续对话先让代号失效，迟到的申请结果和转写都在这里挡掉。
     const cancelled = () => dictationCancelled.current || token !== dictationGeneration.current
+      || (documentSession !== null && documentSession !== docSessionRef.current)
       || (continuous && !(conversation.active && conversation.generation === generation))
     listeningRef.current = true
     gatedListeningRef.current = gateInterrupt
@@ -1908,103 +1931,99 @@ export default function App() {
     // 口令门禁：讲解/会议/日常外放都只认明确口令；口令后的问题由提问窗口接收。
     let directMode = false
     // 精修可能晚于播放结束；用听写开始时的上下文判断口令，不依赖精修完成后的 speakingRef。
-    const interruptAtStart = gateInterrupt && speakingRef.current && !restingRef.current && questionWindowRef.current === null
-    // 听完一句还要接着听（休息模式等恢复、回声/噪声忽略后）：150ms 后重新开麦，与提问窗口续听一致。
+    const interruptAtStart = gateInterrupt && (speakingRef.current || takeHandover !== undefined)
+      && !restingRef.current && questionWindowRef.current === null
+    const narrationAtStart = interruptAtStart ? narrationTextRef.current : ''
+    let questionInFlight: DocQuestionWindow | null = null
+    // 只有口令后的提问窗口允许直接续听。正文还在播时，应重新等待带预滚动的插话检测，
+    // 不能用普通听写吞掉播放期的所有帧、独占麦克风直到 60 秒超时。
     const relistenSoon = (): void => {
+      const prompt = questionWindowRef.current
+      if (!prompt) return
       const binding = currentBinding.current
       const gen = dictationGeneration.current
       window.setTimeout(() => {
         if (!dictationCancelled.current && dictationGeneration.current === gen
           && !exitingRef.current && binding && currentBinding.current === binding
-          && (speakingRef.current || restingRef.current || questionWindowRef.current !== null)) {
+          && questionWindowRef.current === prompt) {
           void startListen(true, false, undefined, true, true)
         }
       }, 150)
     }
-    const relistenIfGated = (): void => {
-      if (gateInterrupt && (speakingRef.current || restingRef.current || questionWindowRef.current !== null)) relistenSoon()
+    const submitQuestion = (text: string): void => {
+      if (documentSession !== null) {
+        // 语音和阅读窗打字共用同一场讲解；不弹总助理框、不踩它的草稿或排队。
+        void window.petApi.sendDocQuestion(documentSession, text, true).then(result => {
+          if (!result.ok && docSessionRef.current === documentSession) showToast(result.error ?? '语音问题未发送，请重试')
+        }).catch(() => { if (docSessionRef.current === documentSession) showToast('语音问题未发送，请重试') })
+        return
+      }
+      voiceRoundRef.current = true
+      setInput(text)
+      if (!busyRef.current) void send(text)
+      else showToast('上一条消息尚未提交完成，语音已保留在输入框')
     }
-    const accept = async (text: string): Promise<void> => {
+    const accept = async (text: string, keepCapture = false): Promise<void> => {
       if (cancelled()) return
       if (gateInterrupt) {
-        // 休息模式：只认整句"继续演讲/继续"，讨论与提问一律不理，继续听恢复指令（无超时）。
+        const inDocument = docSessionRef.current !== null
+        const names = ['小潘', presenterNameRef.current]
+        // 念稿回声先挡，再执行控制命令；真正的结束命令不去排队，也不问模型。
+        if (isNarrationEcho(text, narrationAtStart, names)
+          || (speakingRef.current && isNarrationEcho(text, narrationTextRef.current, names))) {
+          relistenSoon()
+          return
+        }
+        const control = inDocument ? handRaise(text, names, true) ?? text : text
+        if (inDocument && isDocEndCommand(control)) {
+          clearQuestionWindow()
+          stopDictation()
+          const result = await window.petApi.docEnd(control)
+          showToast(result.reply ?? result.error ?? '结束讲解未完成')
+          return
+        }
+        // 休息模式：只有重新唤醒/按继续键才恢复；不在会议讨论中循环开麦。
         if (restingRef.current) {
-          if (isRestResume(text)) {
+          if (isRestResume(control)) {
             restingRef.current = false
             setResting(false)
             clearQuestionWindow()
             stopDictation()
             void window.petApi.docResume('continue').catch(() => undefined)
             showToast('继续讲解')
-          } else {
-            relistenSoon()
           }
           return
         }
-        // 念稿回声：外放把文档里的口令词（如"停一下"）录回，落在正在念的段落里 → 不当打断。
-        if (speakingRef.current && isNarrationEcho(text, narrationTextRef.current)) {
-          showToast('念稿里的词，已忽略')
-          relistenSoon()
+        if (inDocument && (questionWindowRef.current !== null || docQaAwaitingRef.current) && isRestResume(control)) {
+          clearQuestionWindow()
+          stopDictation()
+          void window.petApi.docResume('continue').catch(() => undefined)
+          showToast('继续讲解')
           return
         }
-        const plan = planInterruptInput(text, directMode)
+        const plan = planInterruptInput(text, directMode, names, inDocument)
         if (plan.action === 'rest') {
           // 休息：无限期停讲、不听提问，只等整句"继续演讲"或继续键（参会人互相讨论的场景）。
-          window.petApi.stopSpeech(true)
+          window.petApi.stopSpeech(false, true)
           clearQuestionWindow()
           restingRef.current = true
           setResting(true)
-          showToast('已休息：参会人可讨论，说"继续演讲"或按继续键恢复')
-          relistenSoon()
+          showToast('已休息：唤醒后说“继续演讲”，或按继续键恢复')
           return
         }
         if (plan.action === 'ignore') {
-          /*
-           * 口令之后进入提问窗口：窗口里的这句话就是问题。
-           * 仍然过滤自回声和噪声；太短的结果不发送，继续留在窗口里等用户重说。
-           */
+          // 短窗由用户手动打断/唤醒开启，只有像问题的内容或明确命令才接手。
           if (questionWindowRef.current !== null) {
+            if (isSelfSpeech(text)) { relistenSoon(); return }
             if (isNextSectionCommand(text)) {
               clearQuestionWindow()
               stopDictation()
-              voiceRoundRef.current = true
-              setInput(text)
-              void send(text)
+              submitQuestion(text)
               showToast('下一段')
               return
             }
-            if (isDocEndCommand(text)) {
-              clearQuestionWindow()
-              stopDictation()
-              voiceRoundRef.current = true
-              setInput('结束讲解')
-              void send('结束讲解')
-              showToast('结束讲解')
-              return
-            }
-            // 明确说"继续/接着讲"：立刻恢复，不发给模型。
-            if (isExplicitContinue(text)) {
-              clearQuestionWindow()
-              stopDictation()
-              void window.petApi.docResume('continue').catch(() => undefined)
-              showToast('继续讲解')
-              return
-            }
-            if (isSelfSpeech(text)) {
-              showToast('刚才是我的回声，已忽略；请再说一次')
+            if (!looksLikeDocQuestion(text)) {
               relistenSoon()
-              return
-            }
-            if (!plausibleDirectQuestion(text)) {
-              showToast('没听清，请再说一次')
-              const binding = currentBinding.current
-              const resumeGeneration = dictationGeneration.current
-              window.setTimeout(() => {
-                if (!dictationCancelled.current && dictationGeneration.current === resumeGeneration
-                  && !exitingRef.current && binding && currentBinding.current === binding) {
-                  void startListen(true, false, undefined, true, true)
-                }
-              }, 150)
               return
             }
             clearQuestionWindow()
@@ -2013,10 +2032,7 @@ export default function App() {
               // 这是主动从连续对话转入插话，不是用户取消下一次听写。
               dictationCancelled.current = false
             }
-            voiceRoundRef.current = true
-            setInput(text)
-            if (!busyRef.current) void send(text)
-            else showToast('上一条消息尚未提交完成，语音已保留在输入框')
+            submitQuestion(text)
           } else {
             relistenSoon()
           }
@@ -2026,7 +2042,8 @@ export default function App() {
           // 口令后直接带问题时正常回答；只说“停一下”则进入 6 秒提问窗口。
           window.petApi.stopSpeech(true)
           if (plan.action === 'send') clearQuestionWindow()
-          else window.petApi.docAck('stop')
+          // IPC 顺序是先停讲再展开，保留正在接话的听写授权。
+          else if (documentSession) window.petApi.showDocQa(documentSession)
           if (conversation.active) {
             stopContinuous(false)
             // 这是主动从连续对话转入插话，不是用户取消下一次听写。
@@ -2034,23 +2051,20 @@ export default function App() {
           }
           if (plan.action === 'send') {
             // 口令后面还带了问题：当场回答，不用再说一遍。
-            voiceRoundRef.current = true
-            setInput(plan.text)
-            if (!busyRef.current) void send(plan.text)
-            else showToast('上一条消息尚未提交完成，语音已保留在输入框')
+            submitQuestion(plan.text)
             return
           }
-          // 只说了口令：等本次听写释放后再听问题；会议内仍按插话来源申请。
           showToast('已停下，请说你的问题；说“继续讲解”可恢复')
-          openQuestionWindow()
-          const binding = currentBinding.current
-          const resumeGeneration = dictationGeneration.current
-          window.setTimeout(() => {
-            if (!dictationCancelled.current && dictationGeneration.current === resumeGeneration
-              && !exitingRef.current && binding && currentBinding.current === binding) {
-              void startListen(true, false, undefined, true, true)
-            }
-          }, 150)
+          openQuestionWindow(!docQaAwaitingRef.current)
+          if (keepCapture) {
+            const prompt = questionWindowRef.current
+            // 已有连着说的问题会先触发 onSpeechStart；只在对方仍没开口时补短确认，不重开麦。
+            window.setTimeout(() => {
+              if (!cancelled() && prompt !== null && questionWindowRef.current === prompt && !speakingRef.current
+                && prompt.waitForSpeech(performance.now()) !== null) window.petApi.docAck('stop')
+            }, 650)
+          }
+          if (!keepCapture) relistenSoon()
           return
         }
         if (plan.action === 'direct') {
@@ -2062,21 +2076,8 @@ export default function App() {
             return
           }
           if (!plausibleDirectQuestion(text)) {
-            /*
-             * 一两个字多半是口令尾巴（"停一下"只识别出"一下"）或环境噪声：
-             * 不停讲解，但必须**立刻重新监听** —— 听写已经在这次结句时结束，
-             * 用户紧随其后说的真问题会落在没人录音的空窗里（真机复现过：
-             * 提问整句丢失，模型只收到文档上下文）。150ms 与"只说了停一下"的续听一致。
-             */
             showToast('没听清，请再说一次')
-            const binding = currentBinding.current
-            const resumeGeneration = dictationGeneration.current
-            window.setTimeout(() => {
-              if (!dictationCancelled.current && dictationGeneration.current === resumeGeneration
-                && !exitingRef.current && binding && currentBinding.current === binding) {
-                void startListen(true, false, undefined, true, true)
-              }
-            }, 150)
+            relistenSoon()
             return
           }
           window.petApi.stopSpeech(true)
@@ -2085,10 +2086,7 @@ export default function App() {
             // 这是主动从连续对话转入插话，不是用户取消下一次听写。
             dictationCancelled.current = false
           }
-          voiceRoundRef.current = true
-          setInput(text)
-          if (!busyRef.current) void send(text)
-          else showToast('上一条消息尚未提交完成，语音已保留在输入框')
+          submitQuestion(text)
           return
         }
       }
@@ -2152,40 +2150,74 @@ export default function App() {
     // 红灯在申请仲裁前就亮：双击的第二下会走进上面的停止分支，而不是发出第二个请求。
     let requestId = ''
     try {
-      const granted = await window.petApi.asrBegin({ bargeIn })
+      const granted = await window.petApi.asrBegin({ bargeIn, ...(documentSession === null ? {} : { documentSessionId: documentSession }) })
       if (!granted.ok) {
-        showToast(granted.error || '麦克风正被占用')
+        if (!cancelled() && (!gateInterrupt || questionWindowRef.current !== null)) showToast(granted.error || '麦克风正被占用')
         return
       }
       requestId = granted.requestId ?? ''
-      activeAsrRequestId.current = requestId
-      directMode = granted.direct === true
       if (cancelled()) {
-        if (granted.streaming) await window.petApi.asrStreamStop(requestId)
-        else await window.petApi.asrTranscribe(requestId, '')
+        await window.petApi.asrTranscribe(requestId, '')
         return
       }
+      activeAsrRequestId.current = requestId
+      directMode = granted.direct === true
       // 流式模式：每帧 PCM 送给主进程的流式识别器，部分文本实时回显输入框——
       // 说一个字出一个字。喂数串行化（并发 invoke 会乱序）；单帧失败不影响最终收尾。
       const streaming = granted.streaming === true
       let feedChain: Promise<void> = Promise.resolve()
+      let continuedAfterCommand = false
+      let firstDecision = false
       const { wav, error } = await recordDictation({
         takeHandover,
+        signal: capture.signal,
+        // 留有界说话时间，但它不共用「等待开口」的 6 秒。
+        ...(documentSession ? { maxDurationMs: interruptAtStart ? 10_000 : 20_000 } : {}),
+        ...(granted.preservesDocCapture && interruptAtStart ? {
+          onFirstUtterance: async (commandAudio: ArrayBuffer, signal: AbortSignal) => {
+            firstDecision = true
+            const names = ['小潘', presenterNameRef.current]
+            let streamed = ''
+            if (streaming) {
+              await feedChain
+              if (signal.aborted || cancelled()) return false
+              const partial = await window.petApi.asrStreamStop(requestId, true)
+              if (signal.aborted || cancelled() || partial.stale) return false
+              streamed = partial.text
+            }
+            let text = streamed
+            if (!isStandaloneInterrupt(streamed, names)) {
+              const refined = await window.petApi.asrTranscribe(requestId, arrayBufferToBase64(commandAudio), true)
+              if (signal.aborted || cancelled() || refined.stale) return false
+              text = preferInterruptTranscript(refined.ok ? refined.text ?? '' : '', streamed, names)
+            }
+            const next = planInterruptInput(text, false, names, true)
+            if (text) await accept(text, true)
+            // 命中独立口令才继续；若口令和问题是一句话，它们整体转写并只提交一次。
+            continuedAfterCommand = !cancelled() && next.action === 'listen' && questionWindowRef.current !== null
+            return continuedAfterCommand
+          },
+        } : {}),
         // 开口就撤掉静默窗：接下来用户说的是完整一句，不能被"多久没听到"掐断。
         onSpeechStart: () => {
           if (continuous) clearTimeout(idleTimer.current)
-          resetQuestionWindow()
+          const prompt = gateInterrupt ? questionWindowRef.current : null
+          if (!prompt || cancelled()) return
+          questionInFlight = prompt
+          prompt.startedSpeech()
+          if (documentSession) window.petApi.docFollowupSpeech(documentSession, requestId)
+          window.clearTimeout(prompt.timer)
+          prompt.timer = 0
         },
         onChunk: (pcm16k) => {
           // 若隐藏发生在申请麦克风期间，首个音频帧也要补停，不能重新开始听写。
-          if (cancelled()) { stopDictation(); return }
+          if (cancelled()) return
           if (!streaming) return
           feedChain = feedChain
             .then(() => cancelled() ? { text: '' } : window.petApi.asrStreamFeed(requestId, pcm16Base64(pcm16k)))
             .then((partial) => {
               if (partial.text && !cancelled()) {
-                setInput(partial.text)
-                if (questionWindowRef.current?.autoResume && plausibleDirectQuestion(partial.text)) resetQuestionWindow()
+                if (!gateInterrupt) setInput(partial.text)
               }
             })
             .catch(() => undefined)
@@ -2193,41 +2225,53 @@ export default function App() {
       })
       if (cancelled()) {
         await feedChain
-        if (streaming) await window.petApi.asrStreamStop(requestId)
-        else await window.petApi.asrTranscribe(requestId, '')
+        await window.petApi.asrTranscribe(requestId, '')
         return
       }
+      if (firstDecision && !continuedAfterCommand) {
+        await window.petApi.asrTranscribe(requestId, '')
+        return
+      }
+      if (wav !== null && questionInFlight !== null) showToast('听到了，正在转写你的问题…')
       if (streaming) {
         // 双模型接力：流式文本**立即**上屏（体验），随后同一份录音交给 SenseVoice
         // 整句精修（准确），精修结果非空则无感替换。两个模型都在本地。
         await feedChain
         const partial = await window.petApi.asrStreamStop(requestId)
-        if (cancelled()) return
-        if (partial.text) {
+        if (cancelled() || partial.stale) return
+        if (partial.text && !gateInterrupt) {
           voiceRoundRef.current = true
           setInput(partial.text)
         }
         if (wav === null) {
+          const finished = await window.petApi.asrTranscribe(requestId, '')
+          if (cancelled() || finished.stale) return
           if (partial.text) await accept(partial.text)
-          else { showToast('没有听到说话内容，请靠近麦克风再说一次'); relistenIfGated() }
+          else if (gateInterrupt) relistenSoon()
+          else showToast('没有听到说话内容，请靠近麦克风再说一次')
           return
         }
         const refined = await window.petApi.asrTranscribe(requestId, arrayBufferToBase64(wav))
         const final = refined.ok ? refined.text ?? '' : ''
-        const text = interruptAtStart
-          ? preferInterruptTranscript(final, partial.text ?? '') : final || partial.text
+        if (cancelled() || refined.stale) return
+        const text = interruptAtStart && !continuedAfterCommand
+          ? preferInterruptTranscript(final, partial.text, documentSession ? ['小潘', presenterNameRef.current] : undefined)
+          : documentSession && questionWindowRef.current ? preferDocQuestionTranscript(final, partial.text) : final || partial.text
         if (text) await accept(text)
-        else { showToast(refined.error || '未识别到语音内容'); relistenIfGated() }
+        else if (gateInterrupt) relistenSoon()
+        else showToast(refined.error || '未识别到语音内容')
         return
       }
       if (wav !== null) {
         // 整句回退路径（流式模型没装）：wav 在渲染层转 base64 后交给主进程识别。
         const result = await window.petApi.asrTranscribe(requestId, arrayBufferToBase64(wav))
+        if (cancelled() || result.stale) return
         if (result.ok && result.text) {
           await accept(result.text)
+        } else if (gateInterrupt) {
+          relistenSoon()
         } else {
           showToast(result.error || '未识别到语音内容')
-          relistenIfGated()
         }
         return
       }
@@ -2236,7 +2280,7 @@ export default function App() {
       // 两条路都必须先归还麦克风——空串让主进程立即结算这次听写，
       // 不然仲裁器永远认为听写还在进行，之后每次点击都会被拒（"这一次听完再按"）。
       void window.petApi.asrTranscribe(requestId, '')
-      if (error) {
+      if (error && !gateInterrupt) {
         showToast(error)
         const result = await window.petApi.asrRecordFallback()
         if (result.ok && result.text) {
@@ -2248,33 +2292,40 @@ export default function App() {
         }
         return
       }
-      showToast('没有听到说话内容，请靠近麦克风再说一次')
-      relistenIfGated()
+      if (!gateInterrupt) showToast(error || '没有听到说话内容，请靠近麦克风再说一次')
+      if (gateInterrupt) relistenSoon()
     } catch (error) {
       // 兜住任何意外异常：归还麦克风（空串走"没听到"分支），状态在 finally 复位。
       void window.petApi.asrTranscribe(requestId, '')
-      showToast(error instanceof Error ? error.message : '语音输入出错，请重试')
+      if (!cancelled()) showToast(error instanceof Error ? error.message : '语音输入出错，请重试')
     } finally {
       if (activeAsrRequestId.current === requestId) activeAsrRequestId.current = ''
-      listeningRef.current = false
-      setListening(false)
+      if (activeCapture.current === capture) activeCapture.current = null
+      if (token === dictationGeneration.current) {
+        listeningRef.current = gatedListeningRef.current = false
+        setListening(false)
+        if (questionInFlight !== null && questionWindowRef.current === questionInFlight) {
+          (questionInFlight as DocQuestionWindow).settledSpeech()
+          armQuestionWindow()
+        }
+      }
       // 这一句没交出去（静默、识别失败、被占用）就结束连续对话：静默一次即退出，不反复重开麦克风。
       if (continuous && conversation.generation === generation && conversation.phase === 'recording') {
         stopContinuous(false)
       }
     }
-  }, [send, showToast, conversation, stopContinuous, selectedId, cast, clearQuestionWindow, openQuestionWindow, resetQuestionWindow])
+  }, [send, showToast, conversation, stopContinuous, selectedId, cast, clearQuestionWindow, openQuestionWindow, armQuestionWindow])
   /**
    * 外放插话检出（M1-05，实验开关）：渲染层已经本地止声，主进程随后停掉整段播报。
    * 连续对话里插话就是下一轮（本轮作废、立即续听）；不在连续对话里就按一次自动发送的听写。
    */
   const bargeInRef = useRef<(takeHandover: () => DictationHandover | null) => void>(() => undefined)
   bargeInRef.current = (takeHandover) => {
-    if (exitingRef.current || listeningRef.current) {
+    if (exitingRef.current || listeningRef.current || restingRef.current) {
       takeHandover()
       return
     }
-    const continuous = conversation.active && conversation.interruptForBargeIn()
+    const continuous = docSessionRef.current === null && conversation.active && conversation.interruptForBargeIn()
     if (continuous) {
       // 插话本身就是下一轮：静默窗从这次接管重新起算，别让上一轮的到期时间马上把麦关掉。
       conversation.awaiting()
@@ -2363,16 +2414,15 @@ export default function App() {
       return
     }
     return () => {
-      dictationCancelled.current = true
-      stopDictation()
       if (conversation.active) stopContinuous()
+      else cancelDictation()
       dragCleanupRef.current?.()
       clearStageHitboxes()
       interactiveRef.current = false
       window.petApi.mouseState(false)
       window.petApi.overlayState(false, [], false)
     }
-  }, [stageVisible])
+  }, [stageVisible, cancelDictation, conversation, stopContinuous])
 
   /**
    * 鼠标穿透判断：命中盒检测。
@@ -2470,13 +2520,8 @@ export default function App() {
       // 这段只是叫名字，撤掉它；不撤的话应答播完要开的听写会因"正在听"被跳过，
       // 用户接着说的问题落进口令门禁被当成闲聊忽略。
       if (listeningRef.current && gatedListeningRef.current) {
-        dictationCancelled.current = true
-        stopDictation()
-        // 口令后的提问窗口也作废：它到点会停掉听写并续讲，不能掐断唤醒应答后的这次听写。
-        if (questionWindowRef.current !== null) {
-          window.clearTimeout(questionWindowRef.current.timer)
-          questionWindowRef.current = null
-        }
+        cancelDictation()
+        clearQuestionWindow()
       }
       const who = selectedId ?? cast[0]?.assistantId
       const stage = stageRef.current
@@ -2492,7 +2537,7 @@ export default function App() {
         pendingGreetingRef.current = true
         pendingGreetingLineRef.current = line
       }
-      summon()
+      if (docSessionRef.current === null) summon()
       if (!voiceConversation) return
       const binding = currentBinding.current
       // 唤醒应答是**外放**的，而紧接着就要开麦克风听用户说话 —— 两者一重叠，
@@ -2500,12 +2545,19 @@ export default function App() {
       // （现场现象：对话里凭空多出一句「我在这。」）。
       // 先等应答播完再开麦；同时把这句话记进自回声过滤表，双保险。
       rememberSelfSpeech(line)
+      const docSession = docSessionRef.current
       let started = false
       const beginListen = (): void => {
         if (started || exitingRef.current) return
         started = true
         wakeListenPending.current = null
         clearTimeout(wakeListenTimer.current)
+        if (docSession !== null) {
+          if (docSession !== docSessionRef.current || binding !== currentBinding.current) return
+          openQuestionWindow(false)
+          void startListen(true, false, undefined, true, true)
+          return
+        }
         if (continuousVoice && binding && conversation.start(binding, voiceConversation, continuousVoice)) {
           setContinuousActive(true)
           armContinuousDeadline()
@@ -2521,7 +2573,7 @@ export default function App() {
       clearTimeout(wakeListenTimer.current)
       wakeListenTimer.current = setTimeout(beginListen, 15_000)
     })
-  }, [selectedId, cast, voiceConversation, continuousVoice, startListen, conversation, armContinuousDeadline, armIdleDeadline])
+  }, [selectedId, cast, voiceConversation, continuousVoice, startListen, conversation, armContinuousDeadline, armIdleDeadline, openQuestionWindow, cancelDictation, clearQuestionWindow])
 
   /** 壳推来的两件事：启动握手走到哪一步、角色该不该在桌面上。 */
   useEffect(() => {
@@ -2551,7 +2603,7 @@ export default function App() {
     setSpeech(status)
     speakingRef.current = status.speaking
     const questionWindow = questionWindowRef.current
-    if (questionWindow?.autoResume) {
+    if (questionWindow) {
       if (status.speaking) {
         window.clearTimeout(questionWindow.timer)
         questionWindow.timer = 0
@@ -2560,17 +2612,6 @@ export default function App() {
     // 语音归属与合成由主进程处理；停止朗读不改变原生会话状态。
     if (status.error) showToast(speechErrorText(status.error))
   }), [showToast, armQuestionWindow])
-
-  /** 回答结束后打开无限等待窗口；主进程持续插话监听，检出用户开口后再交接听写。 */
-  useEffect(() => {
-    const turnId = docQa.turns.at(-1)?.id ?? null
-    if (!docQa.answerWindowOpen || docQa.status !== 'idle'
-      || docState.kind !== 'outline' || restingRef.current || turnId === null) return
-    if (answerWindowTurnRef.current !== turnId) {
-      answerWindowTurnRef.current = turnId
-      openAnswerWindow()
-    }
-  }, [docQa.answerWindowOpen, docQa.status, docQa.turns, docState.kind, openAnswerWindow])
 
   /**
    * 讲解全局快捷键：打断提问 / 休息 / 继续。与语音口令同一套语义，只是入口换成按键
@@ -2583,32 +2624,49 @@ export default function App() {
       restingRef.current = false
       setResting(false)
       clearQuestionWindow()
-      stopDictation()
+      if (gatedListeningRef.current) cancelDictation()
       void window.petApi.docResume('continue').catch(() => undefined)
       showToast('继续讲解')
       return
     }
     if (action === 'rest') {
-      window.petApi.stopSpeech(true)
+      window.petApi.stopSpeech(false, true)
       clearQuestionWindow()
+      if (gatedListeningRef.current) cancelDictation()
       restingRef.current = true
       setResting(true)
-      showToast('已休息：说"继续演讲"或按继续键恢复')
-      void startListen(true, false, undefined, true, true)
+      showToast('已休息：唤醒后说“继续演讲”，或按继续键恢复')
       return
     }
     // interrupt：等价于说“停一下”——停下、开 6 秒提问窗口。
     window.petApi.stopSpeech(true)
-    window.petApi.docAck('stop')
-    clearQuestionWindow()
+    // 快捷键是明确的接管请求。先结算旧的请求，不能让慢转写拦住新的一句。
+    if (listeningRef.current && activeAsrRequestId.current) cancelDictation()
     restingRef.current = false
     setResting(false)
-    openQuestionWindow()
-    showToast('已停下，请说你的问题（6 秒内没听到就继续讲）')
+    openQuestionWindow(!docQaAwaitingRef.current)
+    if (docSessionRef.current) window.petApi.showDocQa(docSessionRef.current)
+    showToast('已停下，请说你的问题')
     void startListen(true, false, undefined, true, true)
-  }), [docState.kind, startListen, openQuestionWindow, clearQuestionWindow, stopDictation, showToast])
+  }), [docState.kind, startListen, openQuestionWindow, clearQuestionWindow, cancelDictation, showToast])
 
   useEffect(() => window.petApi.onDocHotkeyStatus(setDocHotkeyStatus), [])
+
+  useEffect(() => window.petApi.onDocFollowupListen(({ sessionId, maxWaitMs }) => {
+    if (exitingRef.current || sessionId !== docSessionRef.current || restingRef.current) return
+    if (maxWaitMs <= 0) {
+      if (followupWindowRef.current !== null && questionWindowRef.current === followupWindowRef.current) {
+        clearQuestionWindow()
+        cancelDictation()
+      }
+      return
+    }
+    followupWindowRef.current = openQuestionWindow(false, maxWaitMs)
+    showToast('还可以提问，或说“继续”')
+    void startListen(true, false, undefined, true, true)
+  }), [cancelDictation, clearQuestionWindow, openQuestionWindow, showToast, startListen])
+
+  useEffect(() => window.petApi.onDocSpokenCue(text => rememberSelfSpeech(text)), [])
 
   /**
    * 快嘴短应答：主进程已用 TTS 念出，这里只显示在角色头顶气泡，并记进自回声过滤表
@@ -2627,7 +2685,7 @@ export default function App() {
    */
   useEffect(() => {
     window.petApi.onAsrDelta((delta) => {
-      if (delta.text === '' || delta.requestId !== activeAsrRequestId.current || !listeningRef.current || dictationCancelled.current) return
+      if (delta.text === '' || delta.requestId !== activeAsrRequestId.current || !listeningRef.current || gatedListeningRef.current || dictationCancelled.current) return
       asrDeltaText.current += delta.text
       setInput(asrDeltaText.current)
     })
@@ -2641,32 +2699,64 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    const stopNarration = window.petApi.onDocNarration(({ sessionId, text }) => {
+      if (docSessionRef.current === sessionId) narrationTextRef.current = text
+    })
     window.petApi.onDocState(state => {
+      presenterNameRef.current = state.kind === 'outline' ? state.assistantName ?? '' : ''
       const sessionId = state.kind === 'outline' ? state.sessionId : null
+      const narrating = state.kind === 'outline' && state.narrating === true
+      const resumed = !docNarratingRef.current && narrating
+      docNarratingRef.current = narrating
       if (sessionId !== docSessionRef.current) {
         docSessionRef.current = sessionId
+        if (state.kind === 'outline' && state.active) setPanelOpen(false)
+        docQaPending.current = null
+        setDocQaInput('')
+        setDocQaError('')
+        setDocQaSending(false)
         restingRef.current = false
         setResting(false)
         narrationTextRef.current = ''
         clearQuestionWindow()
-        dictationCancelled.current = true
-        dictationGeneration.current += 1
-        listeningRef.current = false
-        setListening(false)
-        stopDictation()
+        if (gatedListeningRef.current) cancelDictation()
+      } else if (resumed && questionWindowRef.current) {
+        // 阅读窗的「继续讲解」也能关闭等待；侧栏开合本身不影响语音。
+        clearQuestionWindow()
+        if (gatedListeningRef.current) cancelDictation()
       }
       setDocState(state)
     })
     window.petApi.onDocReply(reply => {
-      // 记下正在念的段落：念稿回声门禁靠它判"口令是不是文档里念出来的"；同时进自回声过滤表。
-      narrationTextRef.current = reply.text
-      rememberSelfSpeech(reply.text)
       addDocResult(reply.text)
     })
     // 文档提示同时弹一条气泡：这条路径不一定打开文档面板，只写结果区用户就看不见。
     window.petApi.onDocNotice(message => { addDocResult(message); showToast(message) })
     void window.petApi.docRoots().then(setDocRoots)
-  }, [addDocResult, showToast, clearQuestionWindow])
+    return stopNarration
+  }, [addDocResult, showToast, clearQuestionWindow, cancelDictation])
+
+  const sendDocQuestion = useCallback(async (sessionId: string, draft: string) => {
+    const question = draft.trim()
+    if (!question || docQaPending.current || sessionId !== docSessionRef.current) return
+    const attempt = { sessionId }
+    docQaPending.current = attempt
+    setDocQaSending(true)
+    setDocQaError('')
+    setDocQaInput('')
+    let error = ''
+    try {
+      const result = await window.petApi.sendDocQuestion(sessionId, question)
+      if (!result.ok) error = result.error ?? '问题没有发送，请重试'
+    } catch (cause) { error = cause instanceof Error ? cause.message : '讲解连接中断，请核对后再试' }
+    if (attempt !== docQaPending.current) return // 换了文档，旧回执和草稿都不能写进新讲解。
+    docQaPending.current = null
+    setDocQaSending(false)
+    if (error) {
+      setDocQaError(error)
+      setDocQaInput(current => current ? `${draft}\n${current}` : draft)
+    }
+  }, [])
 
   /**
    * 文档操作的统一收口。
@@ -2682,10 +2772,12 @@ export default function App() {
         const said = result.reply ?? (result.ok ? null : (result.error ?? '这件事没做成'))
         if (said !== null) addDocResult(said, !result.ok)
         if (!result.ok) showToast(result.error ?? '这件事没做成')
+        return result.ok
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         addDocResult(message, true)
         showToast(message)
+        return false
       } finally {
         setDocBusy(false)
       }
@@ -2806,10 +2898,13 @@ export default function App() {
 
   if (!stageVisible) return null
 
-  const memberBubbles = Object.entries(memberProgress).filter(([id]) => id !== chiefIdRef.current && id !== presentingId)
-  const docQaSnapshot: SessionSnapshot | null = docQa.visible && docQa.turns.length > 0 ? {
+  const memberBubbles = Object.entries(memberProgress).filter(([id]) => id !== chiefIdRef.current && id !== presentingId
+    && !(docQa.documentSessionId && id === docQa.assistantId))
+  const docQaCanSend = docState.kind === 'outline' && docQa.documentSessionId === docState.sessionId
+  const docQaSnapshot: SessionSnapshot | null = docQa.visible
+    && (docQaCanSend || (docQa.documentSessionId === null && docQa.turns.length > 0)) ? {
     sessionId: null,
-    bindingId: `doc-qa:${docQa.assistantId ?? 'chief'}`,
+    bindingId: `doc-qa:${docQa.documentSessionId ?? docQa.assistantId ?? 'chief'}`,
     cursor: 0,
     title: `${docQa.displayName || '讲解助理'} · 演讲问答`,
     status: docQa.status === 'running' ? 'running' : 'idle',
@@ -2818,9 +2913,10 @@ export default function App() {
       if (turn.question) {
         items.push({ id: `${turn.id}-q`, seq: index * 2, role: 'user', kind: 'text', text: turn.question, streaming: false, turn: index + 1 })
       }
+      items.push(...turn.process.map(entry => ({ ...entry, id: `${turn.id}-${entry.id}`, turn: index + 1 })))
       const isLast = index === docQa.turns.length - 1
       const answering = isLast && docQa.status === 'running'
-      items.push({
+      if (turn.answer || (answering && turn.process.length === 0)) items.push({
         id: `${turn.id}-a`,
         seq: index * 2 + 1,
         role: 'assistant',
@@ -2830,13 +2926,13 @@ export default function App() {
         turn: index + 1,
       })
       return items
-    }),
+    }).map((entry, seq) => ({ ...entry, seq })),
     hasMore: false,
     model: null,
     models: [],
     permissions: [],
     permission: null,
-    capabilities: { prompt: false, cancel: false, models: false, permissions: false, history: false },
+    capabilities: { prompt: docQaCanSend, cancel: false, models: false, permissions: false, history: false },
   } : null
   const runtime = companion && {
     tone: runtimeTone(companion),
@@ -2876,7 +2972,7 @@ export default function App() {
       </div>}
 
       {/* 主会话框永远属于总助理，成员进度只在各自头顶独立展示，绝不占用或替换主会话框。 */}
-      {panelOpen && !docQa.visible && (
+      {panelOpen && !docQaSnapshot && (
         <ChatOverlay
           session={session}
           error={mirror.error}
@@ -2919,30 +3015,31 @@ export default function App() {
         />
       )}
 
-      {/* 演讲提问时的头顶只读会话框：提问弹出，回答完持续保留供观看，重新开始讲解或结束演讲时自动消失。 */}
+      {/* 同一套会话框：文档问答用独立草稿、独立请求，停止时随讲解会话销毁。 */}
       {docQaSnapshot && (
         <ChatOverlay
           key="doc-qa-bubble"
           session={docQaSnapshot}
-          error=""
+          error={docQaCanSend ? docQaError : ''}
           stageRef={stageRef}
           anchorId={docQa.assistantId ?? chiefIdRef.current ?? undefined}
           fallbackAnchor
           hitboxKey="__doc_qa_panel__"
-          readOnly
-          readOnlyNote="演讲问答 · 继续讲解或结束演讲时自动收起"
-          inputRef={noopInputRef}
-          input=""
-          setInput={() => {}}
-          onSend={() => {}}
+          readOnly={!docQaCanSend}
+          presentationQuestion={docQaCanSend}
+          readOnlyNote="文档问答结果"
+          inputRef={docQaInputRef}
+          input={docQaCanSend ? docQaInput : ''}
+          setInput={setDocQaInput}
+          onSend={() => { if (docQaCanSend && docQa.documentSessionId) void sendDocQuestion(docQa.documentSessionId, docQaInput) }}
           onClose={() => window.petApi.dismissDocQa()}
-          dock="top-strict"
+          dock="top"
           size={{ width: Math.min(Math.max(chatSize.width, 400), 480), height: Math.min(Math.max(chatSize.height, 260), 380) }}
           onResize={() => {}}
-          onCommand={async () => ({ ok: false, notice: '演讲问答只读展示；继续提问直接开口或说「继续讲解」即可。' })}
+          onCommand={async () => ({ ok: false })}
           onListen={() => {}}
           listening={false}
-          sending={false}
+          sending={docQaSending}
           speaking={false}
           onStopSpeech={() => {}}
           loadingOlder={false}
@@ -3385,7 +3482,7 @@ export default function App() {
             <>
               <section className="management-doc-results" aria-label="文档操作结果">
                 <h4>最近结果</h4>
-                <p className="management-hint">文档讲解与问答显示在这里，不进入原生会话。</p>
+                <p className="management-hint">这里显示桌宠的文档操作结果，备课请在 DSH 对话中进行。</p>
                 <div className="management-doc-log" role="log" aria-live="polite" aria-relevant="additions text">
                   {docResults.length ? docResults.map((result, index) => (
                     <p key={index} className={result.error ? 'is-error' : undefined}>{result.text}</p>
@@ -3399,9 +3496,12 @@ export default function App() {
                 speaking={speech.speaking}
                 resting={resting}
                 onOpen={docOpen}
+                onOpenInDsh={() => void runDoc(() => window.petApi.openDocInDsh())}
                 onRead={path => void docRead(path)}
                 onExplain={docExplain}
                 onAsk={docAsk}
+                onPrepare={() => void runDoc(() => window.petApi.prepareDocScripts())}
+                onSaveScript={(index, text) => void runDoc(() => window.petApi.saveDocScript(index, text))}
                 onStop={() => window.petApi.stopSpeech()}
                 onResume={docResume}
                 onAddRoot={() => void docAddRoot()}

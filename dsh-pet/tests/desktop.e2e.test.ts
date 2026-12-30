@@ -414,19 +414,20 @@ test('邮件通知只有系统确认显示后才回执，失败和未知如实�
 
 test('通道清单：舞台侧注册的每一条都该在，一条不多', () => {
   const expectedOn = [
-    'mouse-state', 'exit-done', 'context-menu', 'speech-stop', 'speech-local', 'doc-ack', 'doc-qa-dismiss', 'stage-set-visible', 'stage-set-focus',
+    'mouse-state', 'exit-done', 'context-menu', 'speech-stop', 'speech-local', 'doc-ack', 'doc-followup-speech', 'doc-qa-dismiss', 'doc-qa-show', 'stage-set-visible', 'stage-set-focus',
     // 演示隐私模式（M5-05）：与专注、隐藏各自独立，只改"渲染哪些历史与预览"。
     'presentation-mode',
     'proactive-respond', 'overlay-state',
     // 阅读视图窗口的回报通道：在 doc-view-window 里注册并核对发送方是阅读视图本身。
+    'doc-view-figure',
     'doc-view-report',
     // 共享采集 / KWS 唤醒 / 渲染层播放 / 插话（M1-02、M1-03、M1-05）：全部核对来源是舞台窗口。
     'kws-feed', 'audio-consumer-lost', 'tts-playback-receipt', 'barge-in-detected', 'barge-in-metrics',
   ]
   const expectedHandle = [
     'get-state', 'save-settings', 'random-actions-set', 'chat-send', 'session-get', 'session-command', 'session-start',
-    'doc-roots', 'doc-add-root', 'doc-remove-root', 'doc-forget-dir', 'doc-open', 'doc-explain', 'doc-ask',
-    'doc-view-session', 'doc-view-bytes', 'doc-view-page', 'doc-view-resource',
+    'doc-roots', 'doc-add-root', 'doc-remove-root', 'doc-forget-dir', 'doc-open', 'doc-open-native', 'doc-explain', 'doc-ask', 'doc-script-prepare', 'doc-script-save',
+    'doc-view-session', 'doc-view-bytes', 'doc-view-page', 'doc-view-resource', 'doc-view-qa-action',
     // 日报工作台窗口的通道在 report-workbench-window 里注册并核对发送方；舞台侧只有打开入口。
     'report-workbench-open', 'report-workbench:load', 'report-workbench:edit', 'report-workbench:edit-memory', 'report-workbench:request-publish',
     'report-workbench:deletion-preview', 'report-workbench:request-deletion', 'report-workbench:import-material',
@@ -461,8 +462,8 @@ test('通道清单：舞台侧注册的每一条都该在，一条不多', () =>
     'companion-tasks:set-interval', 'companion-tasks:request-review', 'companion-tasks:defaults',
     // 会议指令回传与 Office 阅读窗口。
     'meeting-take-command',
-    'office-open', 'office-view-session', 'office-view-bytes', 'office-view-image', 'office-view-check',
-    'office-view-fullscreen', 'office-view-close',
+    'office-open', 'office-view-session', 'office-view-asset', 'office-view-bytes', 'office-view-image', 'office-view-check',
+    'office-view-fullscreen', 'office-view-close', 'office-view-qa-action',
     // 助理设置页（渠道与邮箱）+ 邮件页：配置读写与值守结果列表，都走舞台发送方校验。
     'assistant-settings-state', 'assistant-settings-save',
     'assistant-approval-switches-state', 'assistant-approval-switches-save',
@@ -471,7 +472,7 @@ test('通道清单：舞台侧注册的每一条都该在，一条不多', () =>
     'assistant-notes-state', 'assistant-notes-save', 'assistant-notes-delete',
     'assistant-mail-state', 'assistant-mail-save', 'assistant-mail-analyses',
     // 讲解口令打断后的 6 秒提问窗口：超时把暂停的讲解接回去；口令应答走预合成短句。
-    'doc-resume',
+    'doc-resume', 'doc-end', 'doc-qa-send',
     // 形象与音色工作室（底座 4.8/4.9）：工作室窗口专用通道，发送方校验只认该窗口。
     'custom-skins-list', 'asset-studio-open',
     'asset-studio-state', 'asset-studio-save-providers', 'asset-studio-test-provider',
@@ -513,7 +514,7 @@ test('通道清单：preload 暴露给渲染层的每条通道，主进程都真
     'asr-stream-feed', 'asr-stream-stop', 'open-report-dir',
     'voice-api-state', 'voice-api-save', 'voice-api-remove', 'voice-api-select', 'voice-api-preview', 'voice-design-assist', 'agent-voice-state', 'handover-lines', 'runtime-start', 'runtime-stop',
     'stage-set-visible', 'stage-set-focus',
-    'doc-open', 'doc-explain', 'doc-ask', 'doc-resume', 'doc-ack', 'doc-roots', 'doc-add-root', 'doc-remove-root', 'doc-forget-dir',
+    'doc-open', 'doc-open-native', 'doc-explain', 'doc-ask', 'doc-resume', 'doc-ack', 'doc-followup-speech', 'doc-roots', 'doc-add-root', 'doc-remove-root', 'doc-forget-dir',
     'meeting-start', 'meeting-stop', 'meeting-chunk', 'meeting-track-missing', 'meeting-flush-done',
     'meeting-state', 'meeting-delete', 'meeting-transcribe', 'meeting-speakers', 'meeting-speaker-rename',
     'meeting-speaker-merge', 'meeting-speaker-split', 'meeting-minutes', 'meeting-minutes-confirm',
@@ -534,6 +535,7 @@ test('通道清单：preload 暴露给渲染层的每条通道，主进程都真
 })
 
 test('会话和浮层通道拒绝非舞台窗口的调用', async () => {
+  assert.deepEqual(await ipcHandlers.get('doc-open-native')?.({}), { ok: false, error: '请求来源无效' })
   assert.deepEqual(await ipcHandlers.get('session-get')?.({}), { ok: false, error: '会话请求来源无效' })
   assert.deepEqual(await ipcHandlers.get('session-command')?.({}, { kind: 'permission', bindingId: 'x', value: 'danger-full-access' }),
     { ok: false, error: '会话操作参数或来源无效' })
@@ -587,15 +589,19 @@ test('speech-stop：不管说没说话都先停链条，说过话才记"实际�
 
   const stop = ipcListeners.get('speech-stop')
   assert.ok(stop)
+  const stageWin = windows[0]
+  const event = { sender: stageWin.webContents, senderFrame: (stageWin.webContents as unknown as { mainFrame?: unknown }).mainFrame }
+  stop({} as object)
+  assert.deepEqual(narrator.interruptReasons, [], '其他窗口不能停播')
 
   // 没在说话：掐一下是幂等的，但不能去记"被打断的半句"——没有的东西不编。
-  stop({} as object)
+  stop(event)
   assert.deepEqual(narrator.interruptReasons, ['drop-queue'], '队列一起丢（第二层打断）')
   assert.equal(narrator.interruptedContextCalls, 0, '没说话就没有"念出的部分"')
 
   // 正在说话：停下 + 记录，为的是打断后还能续讲。
   narrator.speaking = true
-  stop({} as object)
+  stop(event)
   assert.deepEqual(narrator.interruptReasons, ['drop-queue', 'drop-queue'])
   assert.equal(narrator.interruptedContextCalls, 1)
   assert.ok(lastSent('doc-state') !== undefined, '停止之后文档页的状态照常推送')

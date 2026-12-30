@@ -189,3 +189,19 @@ describe('段落序号 → 滚动锚点', () => {
     assert.equal(headingAnchorFor(0, 0), null)
   })
 })
+
+describe('图片：只占位，画面由主进程核过授权再填', () => {
+  test('不直接给 src，路径和图注都转义', () => {
+    const html = renderInline('看 ![总体"架构](img/a.png "标题") 这张')
+    assert.match(html, /<img class="md-image" alt="总体&quot;架构" data-md-src="img\/a\.png" \/>/)
+    assert.doesNotMatch(html, /\ssrc=/)
+  })
+
+  test('网络图片和 javascript: 也只是占位，不会被取', () => {
+    for (const source of ['https://a.com/x.png', 'javascript:alert(1)']) assert.doesNotMatch(renderInline(`![x](${source})`), /\ssrc=|<a /, source)
+  })
+
+  test('围栏里的图片语法是代码，不变成图', () => {
+    assert.doesNotMatch(renderMarkdown('```\n![x](a.png)\n```'), /<img/)
+  })
+})

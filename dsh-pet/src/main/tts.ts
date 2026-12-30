@@ -24,7 +24,9 @@ import {
   nextSpeech,
   pendingDispatch,
   resumeIndex,
+  splitIntoSegments,
   type InterruptLevel,
+  type Segment,
   type SpeechEvent,
   type SpeechRequest,
   type SpeechState,
@@ -86,6 +88,7 @@ export class Narrator {
   private readonly fixedVoiceKey: () => string | null
   private readonly defaultVoice: () => SpeakerVoice | null
   private readonly resolveProfile: (id: string) => ResolvedVoiceApi | null
+  private readonly upcoming: ((current: Segment) => SpeechRequest | null) | null
   /** 本次派发用的音色指纹（缓存键的一半）；由 cachedAudio 顺带记下。 */
   private cachedVoiceKey: string | null = null
   private state: SpeechState = INITIAL_SPEECH_STATE
@@ -125,6 +128,11 @@ export class Narrator {
     defaultVoice?: () => SpeakerVoice | null
     /** 成员级 TTS 配置：按 id 取语音设置里配好的某条；取不到回落全局。 */
     resolveProfile?: (id: string) => ResolvedVoiceApi | null
+    /**
+     * 队列见底时，接下来大概会念什么（讲解的下一段）。只拿来提前合成，不排队、不出声；
+     * 猜错了也只是白合成一句。没有它，每换一段都要现场等一次合成。
+     */
+    upcoming?: (current: Segment) => SpeechRequest | null
   } = {}) {
     this.open = open
     this.hooks = hooks
@@ -134,6 +142,7 @@ this.voiceProfileApi = options.voiceProfileApi ?? null
     this.defaultVoice = options.defaultVoice ?? (() => null)
     this.resolveProfile = options.resolveProfile ?? (() => null)
     this.cache = options.cache ?? null
+    this.upcoming = options.upcoming ?? null
   }
 
   /** 排一段要念的内容。整段回答或整份文档的一次讲话请求就是一个 request。 */
@@ -239,6 +248,9 @@ this.voiceProfileApi = options.voiceProfileApi ?? null
     return this.speaking
   }
 
+  /** 与传输的 started 回执配对后，才可用作实际播出的文本。 */
+  get playingSegment(): Segment | null { return this.state.playing }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -278,6 +290,41 @@ this.voiceProfileApi = options.voiceProfileApi ?? null
     this.hooks.onSpeaking?.(value)
   }
 
+  /** 这一句该用哪套合成配置；配置读不出来会抛错。 */
+  private apiFor(segment: Segment): ResolvedVoiceApi | null {
+    let api: ResolvedVoiceApi | null = null
+    // 本句带音色档案名时先按档案解析（§4.6 ★④）；解析不出回退全局默认并告警，
+    // 绝不静默丢文本——子助理汇报至少要念出来。
+    if (segment.voiceProfile !== undefined && this.voiceProfileApi !== null) {
+      api = this.voiceProfileApi(segment.voiceProfile)
+      if (api === null) console.warn('[dsh-pet] voice profile unresolvable, falling back to default voice:', segment.voiceProfile)
+    }
+    if (api === null) api = this.ttsApi()
+    /*
+      说话人音色统一仲裁：句子自带（成员回复）优先，否则默认说话人（总助理）。
+      模型与互斥字段由 speakerOverlay 裁决 —— 唤醒/快答/回复不会再各叠各的。
+    */
+    const segmentSpeaker: SpeakerVoice = {
+      voiceId: segment.voice, design: segment.voiceDesign, style: segment.voiceStyle,
+      sampleFile: segment.voiceSampleFile, sampleMime: segment.voiceSampleMime, sample: segment.voiceSample,
+      profileId: segment.ttsProfileId,
+    }
+    const speaker = hasSpeakerVoice(segmentSpeaker) ? segmentSpeaker : this.defaultVoice()
+    // 成员选了某条 TTS 配置（如 MiMo 三模型之一）就用那条；没选/取不到回落全局选中。
+    const profileId = segment.ttsProfileId ?? speaker?.profileId
+    if (profileId) api = this.resolveProfile(profileId) ?? api
+    return api !== null && speaker !== null ? { ...api, ...speakerOverlay(api.provider, api.model, speaker) } : api
+  }
+
+  /** 后面几句，供合成进程提前备好；队列不够时用下一段的开头补上。 */
+  private lookahead(segment: Segment): readonly Segment[] {
+    const queued = this.state.queue.slice(1, 1 + PREFETCH_LOOKAHEAD)
+    if (queued.length === PREFETCH_LOOKAHEAD) return queued
+    const next = this.upcoming?.(segment) ?? null
+    if (next === null) return queued
+    return [...queued, ...splitIntoSegments(next).filter(item => item.index >= (next.fromIndex ?? 0))].slice(0, PREFETCH_LOOKAHEAD)
+  }
+
   /** 把队列里的下一句交给合成进程。合成进程没就绪就先等着，就绪事件会再叫一次。 */
   private pump(): void {
     if (this.disposed || this.awaitingStop) return
@@ -292,50 +339,24 @@ this.voiceProfileApi = options.voiceProfileApi ?? null
     // 配置读不出来就停在这里报错：悄悄退回默认服务等于把用户挑的服务换掉。
     let api: ResolvedVoiceApi | null = null
     try {
-      // 本句带音色档案名时先按档案解析（§4.6 ★④）；解析不出回退全局默认并告警，
-      // 绝不静默丢文本——子助理汇报至少要念出来。
-      if (segment.voiceProfile !== undefined && this.voiceProfileApi !== null) {
-        const resolved = this.voiceProfileApi(segment.voiceProfile)
-        if (resolved === null) {
-          console.warn('[dsh-pet] voice profile unresolvable, falling back to default voice:', segment.voiceProfile)
-        } else {
-          api = resolved
-        }
-      }
-      if (api === null) api = this.ttsApi()
+      api = this.apiFor(segment)
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error))
       return
     }
-    /*
-      说话人音色统一仲裁：句子自带（成员回复）优先，否则默认说话人（总助理）。
-      模型与互斥字段由 speakerOverlay 裁决 —— 唤醒/快答/回复不会再各叠各的。
-    */
-    const segmentSpeaker: SpeakerVoice = {
-      voiceId: segment.voice, design: segment.voiceDesign, style: segment.voiceStyle,
-      sampleFile: segment.voiceSampleFile, sampleMime: segment.voiceSampleMime, sample: segment.voiceSample,
-      profileId: segment.ttsProfileId,
-    }
-    const speaker = hasSpeakerVoice(segmentSpeaker) ? segmentSpeaker : this.defaultVoice()
-    // 成员选了某条 TTS 配置（如 MiMo 三模型之一）就用那条；没选/取不到回落全局选中。
-    const profileId = segment.ttsProfileId ?? speaker?.profileId
-    if (profileId) {
-      const alt = this.resolveProfile(profileId)
-      if (alt !== null) api = alt
-    }
-    if (api !== null && speaker !== null) {
-      api = { ...api, ...speakerOverlay(api.provider, api.model, speaker) }
-    }
     // 配置随这句传进 worker：用户中途换服务，下一句就走新的；密钥只走 stdin，不上命令行。
-    // 同时捎上"下一句"：worker 会在当前句播放期间预合成它，把句号后的静默压到最小。
-    /*
-      先回到**单句前瞻**。
-      三句前瞻那版上线后出现了"一句话都不出声、也没有报错"的卡死：
-      日志里 speaking=true 之后再没有 false。在没查清 worker 与 narrator
-      谁卡住之前，不能让你一直失声 —— 宁可句子间偶尔等，也不能整段没声音。
-    */
-    const lookahead = this.state.queue.slice(1, 1 + PREFETCH_LOOKAHEAD)
-    const nextIds = lookahead.map(item => `${item.utteranceId}#${item.index}`)
+    // 同时捎上后面几句：worker 会在当前句播放期间预合成它们，把句号后的静默压到最小。
+    let next: object[] = []
+    try {
+      next = this.lookahead(segment).map(item => {
+        const itemApi = this.apiFor(item)
+        return {
+          id: `${item.utteranceId}#${item.index}`,
+          b64: Buffer.from(item.text, 'utf8').toString('base64'),
+          ...(itemApi === null ? {} : { api: itemApi }),
+        }
+      })
+    } catch { /* 提前备料失败不影响这一句；轮到它时会照常合成或如实报错 */ }
     const cached = this.cachedAudio(segment.text, api)
     this.transport.write(JSON.stringify({
       speak: {
@@ -345,14 +366,7 @@ this.voiceProfileApi = options.voiceProfileApi ?? null
         // 命中缓存就把现成音频直接交给 worker，省掉这一整次合成往返。
         ...(cached === null ? {} : { audio: cached.toString('base64') }),
         /* 前瞻数组：worker 会按顺序把它们合成好，短句才不会每句都等一次往返。 */
-        ...(lookahead.length === 0 ? {} : {
-          next: lookahead.map(item => ({
-            id: `${item.utteranceId}#${item.index}`,
-            b64: Buffer.from(item.text, 'utf8').toString('base64'),
-            ...(api === null ? {} : { api }),
-            ...(this.cachedAudio(item.text, api) === null ? {} : { audio: (this.cachedAudio(item.text, api) as Buffer).toString('base64') }),
-          })),
-        }),
+        ...(next.length === 0 ? {} : { next }),
       },
     }))
     this.apply({ type: 'dispatched' })

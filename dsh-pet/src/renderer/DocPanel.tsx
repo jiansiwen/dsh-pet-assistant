@@ -13,7 +13,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { OFFICE_EXTENSIONS, OUTLINE_EXTENSIONS } from '../main/doc-formats.js'
 import {
   DOC_SPEECH_CODE_HINT, DOC_SPEECH_SWITCH_HINT, docSpeechModeOf, docSpeechOptions,
-  formatDate, formatSize, presenterLabel, progressLabel, sectionLabel, shortenDir,
+  formatDate, formatSize, presenterLabel, progressLabel, scriptLabel, sectionLabel, shortenDir,
   type DocSpeechMode,
 } from './doc-panel.js'
 import type { DocRoots, DocState } from './types.js'
@@ -29,12 +29,16 @@ interface DocPanelProps {
   readonly busy: boolean
   /** 正在出声。停止按钮只在有声可停的时候才有意义。 */
   readonly speaking: boolean
-  /** 休息模式：无限期停讲、不听提问，只认整句"继续演讲"恢复。 */
+  /** 休息模式：停讲、关讲解监听，直到主动恢复。 */
   readonly resting?: boolean
   readonly onOpen: (path: string) => void
+  readonly onOpenInDsh: () => void
   readonly onRead: (path: string) => void
   readonly onExplain: (path: string, from: number) => void
   readonly onAsk: (index: number, question: string) => void
+  /** 上台前给图片和代码写好讲稿；开始讲解时也会自动写。 */
+  readonly onPrepare: () => void
+  readonly onSaveScript: (index: number, text: string) => void
   readonly onStop: () => void
   /** 讲解被 WPS 弹窗/失焦/视图暂停后，用户不用记口令也能从这里接着讲。 */
   readonly onResume: () => void
@@ -57,9 +61,12 @@ export default function DocPanel({
   speaking,
   resting,
   onOpen,
+  onOpenInDsh,
   onRead,
   onExplain,
   onAsk,
+  onPrepare,
+  onSaveScript,
   onStop,
   onResume,
   onAddRoot,
@@ -76,6 +83,12 @@ export default function DocPanel({
   const [question, setQuestion] = useState('')
   const [hotkeyDraft, setHotkeyDraft] = useState(docHotkeys ?? { interrupt: 'Ctrl+Alt+D', rest: 'Ctrl+Alt+R', resume: 'Ctrl+Alt+C' })
   useEffect(() => { if (docHotkeys) setHotkeyDraft(docHotkeys) }, [docHotkeys])
+
+  const script = outline?.sections[selected]?.script
+  const [scriptDraft, setScriptDraft] = useState('')
+  // 换了一段、或这一段的稿子写好了才刷新输入框；正在改的字不会被别的段的进度冲掉。
+  useEffect(() => { setScriptDraft(script?.text ?? '') }, [outline?.path, selected, script?.text])
+  const scripted = outline?.sections.filter(section => section.script !== undefined) ?? []
 
   const docPath = outline?.path ?? null
   useEffect(() => {
@@ -94,6 +107,10 @@ export default function DocPanel({
 
   return (
     <div className="doc-page" id="panel-page-doc" role="region" aria-labelledby="panel-tab-doc">
+      <div className="doc-actions">
+        <button type="button" className="doc-btn" disabled={busy || speaking || outline?.active || resting} onClick={onOpenInDsh}>在 DSH 打开文档对话…</button>
+      </div>
+      <p className="doc-hint">选择已授权的文档，只把路径交给 DSH，不发送正文或图片。备课要求请在 DSH 对话里输入。</p>
       {state.kind === 'choose' && (
         <section className="doc-section">
           <h3 className="doc-section-title">
@@ -176,6 +193,9 @@ export default function DocPanel({
                   </span>
                   {/* 状态用文字而不是只用颜色：已讲/含代码都是要读出来的信息。 */}
                   {section.hasCode && <span className="doc-tag">含代码</span>}
+                  {section.script && <span className={`doc-tag${section.script.state === 'ready' ? ' done' : ''}`}>
+                    {section.script.state === 'ready' ? '有讲稿' : section.script.state === 'pending' ? '写稿中' : '无讲稿'}
+                  </span>}
                   {section.spoken && <span className="doc-tag done">已讲</span>}
                 </button>
               </li>
@@ -207,7 +227,36 @@ export default function DocPanel({
                 继续讲解
               </button>
             )}
+            {scripted.some(section => section.script?.state !== 'ready') && (
+              <button type="button" className="doc-btn" disabled={busy || scripted.some(section => section.script?.state === 'pending')} onClick={onPrepare}>
+                 {scripted.some(section => section.script?.state === 'pending') ? '正在写图文讲稿…' : '生成图文讲稿'}
+              </button>
+            )}
           </div>
+
+          {script && (
+            <div className="doc-ask">
+              <label className="doc-ask-label" htmlFor="doc-script-input">
+                第 {selected + 1} 段图片或代码的讲稿（{scriptLabel(script.state, script.edited)}）
+              </label>
+              <textarea
+                id="doc-script-input"
+                className="doc-ask-input doc-script-input"
+                rows={4}
+                maxLength={1000}
+                value={scriptDraft}
+                placeholder="讲到这里要说的话"
+                onChange={event => setScriptDraft(event.target.value)}
+              />
+              <div className="doc-actions">
+                <button type="button" className="doc-btn" disabled={scriptDraft.trim() === script.text}
+                  onClick={() => onSaveScript(selected, scriptDraft)}>
+                  保存讲稿
+                </button>
+              </div>
+              <p className="doc-ask-hint">改过的稿子以你的为准。生成图文讲稿会把图片和代码发给讲解成员所用的模型。</p>
+            </div>
+          )}
 
           <div className="doc-ask">
             <label className="doc-ask-label" htmlFor="doc-ask-input">
@@ -219,7 +268,7 @@ export default function DocPanel({
                 className="doc-ask-input"
                 type="text"
                 value={question}
-                placeholder="这一段说的是什么意思？"
+                placeholder="这一段是什么意思？"
                 onChange={(event) => setQuestion(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
@@ -232,7 +281,6 @@ export default function DocPanel({
                 问
               </button>
             </div>
-            <p className="doc-ask-hint">回答会带上这一段的原文，答案显示在上方最近结果中。</p>
           </div>
         </section>
       )}
@@ -307,9 +355,9 @@ export default function DocPanel({
           全局生效，讲解时随时可按（口令识别不准或外放嘈杂时的确定性兜底）。格式如 Ctrl+Alt+D（修饰键+字母）；
           请避开 Ctrl+空格（中文输入法切换）与 Ctrl+Z/X（撤销/剪切）。被其他程序占用的键会标红，改一个即可。
         </p>
-        {([['interrupt', '打断提问', '停下并开 10 秒提问窗口（= 说"停一下"）'],
-          ['rest', '休息', '无限期停、不听提问，只认整句"继续演讲"（= 说"休息一下"）'],
-          ['resume', '继续', '从打断或休息恢复讲解（= 说"继续演讲"）']] as const).map(([key, label, detail]) => (
+        {([['interrupt', '打断提问', '停下并短暂开启提问窗口（讲解时也可说“停一下”）'],
+          ['rest', '休息', '停讲并关闭讲解监听（讲解时也可说“休息一下”）'],
+          ['resume', '继续', '从打断或休息处接着讲']] as const).map(([key, label, detail]) => (
           <label className="doc-hint" key={key} style={{ display: 'block', marginTop: 6 }}>
             <strong>{label}</strong>：{detail}
             <input
@@ -330,7 +378,7 @@ export default function DocPanel({
             保存快捷键
           </button>
         </div>
-        <p className="doc-hint">语音同样可用：说"停一下"打断提问、"休息一下"进入休息、整句"继续演讲"恢复。</p>
+        <p className="doc-hint">讲解时可说“停一下”提问；答完后可继续问，或说“继续”。没人接话会接着讲。休息则不自动开麦，按继续键或唤醒后说“继续演讲”。</p>
       </section>
 
       <section className="doc-section">

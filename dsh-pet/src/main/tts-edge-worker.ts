@@ -18,6 +18,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DEFAULT_TTS_VOICE, synthesizeSpeech } from './edge-tts.ts'
 import { synthesizeApi } from './voice-api.ts'
+import { ttsVoiceKey } from './tts-cache.ts'
 import { playAudioSpec, platformOf, speakOfflineSpec, type CommandSpec, type SupportedPlatform } from './platform.ts'
 import type { ResolvedVoiceApi } from '../voice-api-types.ts'
 
@@ -76,7 +77,7 @@ class SpeakSession {
   private readonly controller = new AbortController()
   private readonly api: ResolvedVoiceApi | undefined
   /** 预合成好的音频：有它就不用再等一次合成往返，直接播。 */
-  private readonly cached: Buffer | undefined
+  private readonly cached: Buffer | Promise<Buffer> | undefined
   /** 这次实际要播的音频（缓存命中或合成结果），播完时回传给主进程写缓存。 */
   private lastAudio: Buffer | undefined
   /**
@@ -86,8 +87,10 @@ class SpeakSession {
    * 回答正文每次都不同，回传只会白白把音频搬一遍，所以默认不带 —— 这也让原有的事件形状不变。
    */
   private readonly echoAudio: boolean
+  private readonly onSynthesized?: (audio: Buffer) => void
 
-  constructor(id: string, text: string, deps: SpeakDeps, onSettled: () => void, api?: ResolvedVoiceApi, cached?: Buffer, echoAudio = false) {
+  constructor(id: string, text: string, deps: SpeakDeps, onSettled: () => void, api?: ResolvedVoiceApi, cached?: Buffer | Promise<Buffer>, echoAudio = false,
+    onSynthesized?: (audio: Buffer) => void) {
     this.id = id
     this.text = text
     this.deps = deps
@@ -95,11 +98,17 @@ class SpeakSession {
     this.api = api
     this.cached = cached
     this.echoAudio = echoAudio
+    this.onSynthesized = onSynthesized
   }
 
   async start(): Promise<void> {
     if (this.settled) return
-    let mp3: Buffer | undefined = this.cached
+    let mp3: Buffer | undefined
+    if (this.cached instanceof Promise) {
+      // 预合成已经在路上：接着等它，别从头再请求一遍。它失败了再自己合成。
+      mp3 = await this.cached.catch(() => undefined)
+      if (this.settled) return
+    } else mp3 = this.cached
     if (mp3 === undefined) {
       try {
         mp3 = await this.deps.synthesize(this.text, this.controller.signal, this.api)
@@ -116,6 +125,7 @@ class SpeakSession {
     }
     // 合成不能强制中止，但取消必须立即确认；迟到的成功和失败都不得再启动音频。
     if (this.settled) return
+    if (mp3 !== undefined) this.onSynthesized?.(mp3)
     if (this.deps.handoff && mp3 !== undefined) {
       // 只合成：交出音频即结算，实际开始 / 播完 / 停下由渲染层回执、主进程转报。
       this.settled = true
@@ -174,6 +184,8 @@ interface PrefetchedAudio {
 export class TtsEdgeEngine {
   private session: SpeakSession | null = null
   private readonly deps: SpeakDeps
+  // ponytail: 只保留最后一条已合成的讲解句（不落盘）；跳回其他句时照常合成。
+  private resumeAudio: { id: string; text: string; voiceKey: string; audio: Buffer } | null = null
   /**
    * 预合成缓存：一句在播的同时，后台把下一句合成好。
    *
@@ -182,8 +194,8 @@ export class TtsEdgeEngine {
    * 只缓存一句：再多就是拿内存换用不上的东西，而且用户一打断就得全丢。
    */
   /** 预合成好的音频，按句 id 存：可以同时握着后面两三句。 */
-  private prefetched = new Map<string, Buffer>()
-  private prefetching = new Map<string, AbortController>()
+  private prefetched = new Map<string, { readonly text: string; readonly audio: Buffer }>()
+  private prefetching = new Map<string, { readonly text: string; readonly controller: AbortController; readonly audio: Promise<Buffer> }>()
   /** 下一句的文本与配置：由主进程在派发当前句时一并捎来。 */
   /** 后面几句的文本与配置：主进程派发当前句时一并捎来，最多三句。 */
   private next: Array<{ id: string; text: string; api?: ResolvedVoiceApi }> = []
@@ -206,7 +218,14 @@ export class TtsEdgeEngine {
       return
     }
     // 下一次派发前先认一认：这个 id 是不是已经预合成好了。
-    const cached = injected ?? this.prefetched.get(id)
+    // 文字也要对得上：讲稿可能在预合成之后改过，同一个 id 已经不是同一句话。
+    const done = this.prefetched.get(id)
+    const pending = this.prefetching.get(id)
+    const voiceKey = id.startsWith('doc:') ? (api ? ttsVoiceKey(api) : 'default') : null
+    const previous = this.resumeAudio
+    const resume = previous?.id === id && previous.text === text && previous.voiceKey === voiceKey ? previous.audio : undefined
+    const cached = injected ?? resume ?? (done?.text === text ? done.audio : pending?.text === text ? pending.audio : undefined)
+    if (voiceKey !== null) this.resumeAudio = null
     /* 旧格式（单句）也认：二进制与主进程不一定同步更新。 */
     this.next = next === undefined || next === null ? [] : Array.isArray(next) ? next : [next]
     /*
@@ -220,7 +239,9 @@ export class TtsEdgeEngine {
     }
     const session = new SpeakSession(id, text, this.deps, () => {
       if (this.session === session) this.session = null
-    }, api, cached, this.cacheTexts?.has(text) === true)
+    }, api, cached, this.cacheTexts?.has(text) === true, voiceKey === null ? undefined : audio => {
+      if (audio.length <= 2 * 1024 * 1024) this.resumeAudio = { id, text, voiceKey, audio }
+    })
     this.session = session
     if (!this.deps.handoff) this.deps.emit({ started: { id } })
     void session.start().then(() => this.prefetchNext())
@@ -230,7 +251,7 @@ export class TtsEdgeEngine {
     // 打断语义：用户不想再听，预取中的和已合成好的下一句都作废 —— 留着会把旧内容播到新一轮。
     // 要注意的是正常播放路径不会调 stop（主进程在 finished 之后直接派下一句），
     // 所以这里的清理只影响"被打断"这一条路，不会让预合成白做。
-    for (const controller of this.prefetching.values()) controller.abort()
+    for (const item of this.prefetching.values()) item.controller.abort()
     this.prefetching.clear()
     this.prefetched.clear()
     this.next = []
@@ -249,15 +270,21 @@ export class TtsEdgeEngine {
       听感就是"隔几秒才出下一句"。
     */
     for (const item of this.next) {
-      if (this.prefetched.has(item.id) || this.prefetching.has(item.id)) continue
+      if (this.prefetched.get(item.id)?.text === item.text) continue
+      const running = this.prefetching.get(item.id)
+      if (running?.text === item.text) continue
+      running?.controller.abort()
+      this.prefetched.delete(item.id)
       const controller = new AbortController()
-      this.prefetching.set(item.id, controller)
-      void this.deps.synthesize(item.text, controller.signal, item.api).then(audio => {
-        if (this.prefetching.get(item.id) !== controller) return
+      const audio = this.deps.synthesize(item.text, controller.signal, item.api)
+      const mine = { text: item.text, controller, audio }
+      this.prefetching.set(item.id, mine)
+      void audio.then(bytes => {
+        if (this.prefetching.get(item.id) !== mine) return
         this.prefetching.delete(item.id)
-        this.prefetched.set(item.id, audio)
+        this.prefetched.set(item.id, { text: item.text, audio: bytes })
       }).catch(() => {
-        if (this.prefetching.get(item.id) === controller) this.prefetching.delete(item.id)
+        if (this.prefetching.get(item.id) === mine) this.prefetching.delete(item.id)
       })
     }
   }

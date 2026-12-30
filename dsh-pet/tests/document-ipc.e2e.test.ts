@@ -6,20 +6,21 @@
  */
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { DOC_CONTINUE_ACKS, DOC_RESUME_ACKS, DOC_STOP_ACKS, DOC_THINKING_ACKS } from '../src/main/greetings.ts'
+import { DOC_CONTINUE_ACKS, DOC_FOLLOWUP_ACKS, DOC_RESUME_ACKS, DOC_STOP_ACKS, DOC_THINKING_ACKS } from '../src/main/greetings.ts'
 import type { BridgeCallbacks, ChatReply } from '../src/main/harness.ts'
 import type { InterruptLevel, SpeechRequest } from '../src/main/speech.ts'
 import { Narrator, type NarratorHooks, type TtsTransport, type TtsWorkerEvent } from '../src/main/tts.ts'
 import { AudioCaptureService, type CaptureDeps, type CaptureReceipt, type ProcessorLike } from '../src/renderer/audio-capture.ts'
 import { installAudioBridge, type AudioBridgeApi, type AudioGrantsPayload } from '../src/renderer/barge-in.ts'
 import type { DocQaState, DocRoots, DocState } from '../src/renderer/types.js'
-import type { SessionCommand, SessionResult, SessionSnapshot, VoiceTurn, VoiceTurnCompletion } from '../src/session-types.ts'
+import type { SessionCommand, SessionEntry, SessionResult, SessionSnapshot, VoiceTurn, VoiceTurnCompletion } from '../src/session-types.ts'
+import type { PresentationQa, PresentationQaAction, PresentationQaActionHandler } from '../src/shared/presentation-qa.ts'
 import { DOC_QUESTION_WINDOW_MS } from '../src/voice-conversation.ts'
 
 /** tsconfig 的 lib 停在 ES2022，这里按 tts-edge-worker.test.ts 的写法自备一个延迟量。 */
@@ -57,6 +58,11 @@ const defaultFakeTranscribeWav = async (): Promise<FakeAsrResult> => fakeMeeting
   : { ok: false, error: '隔离测试不调用识别模型' }
 let fakeTranscribeWav = defaultFakeTranscribeWav
 let confirmMeetingPresentation: () => Promise<{ response: number }> = async () => ({ response: 1 })
+let pickedOpenPath = authorized
+const defaultPickOpen = async () => ({ canceled: false, filePaths: [pickedOpenPath] })
+let pickOpen = defaultPickOpen
+const externalUrls: string[] = []
+let dshFocusFails = false
 let claimDesktopCommand: () => Promise<{ status: number; body: unknown }> = async () => ({ status: 200, body: { claimed: true } })
 let desktopResultStatus = 200
 const meetingPresentationDialogs: Array<Record<string, unknown>> = []
@@ -73,6 +79,18 @@ let presentationMembers: { enabled: boolean; members: Array<{ profile: Record<st
 let docPreloadOk = false
 const docPreloads: Array<{ assistantId: string; docKey: string; text: string }> = []
 const docCloses: Array<{ assistantId: string; docKey: string }> = []
+/** 备课接口：默认当作模型看不了图、也没写成，讲解应退回"我跳过"。 */
+const noDocScript = (): unknown => ({ ok: false, code: 'IMAGE_UNSUPPORTED' })
+let docScriptReply = noDocScript
+const defaultDocScope = 'a'.repeat(64)
+const nativeOpenRequests: Array<{ method: string; subject?: string; body: unknown }> = []
+const defaultNativeOpen = async (): Promise<{ status: number; body: unknown }> =>
+  ({ status: 200, body: { ok: true, sessionId: 'native-doc-session', opened: true } })
+let nativeOpenReceipt = defaultNativeOpen
+let docDialogReceipt = (_body: { assistantId?: string; docKey?: string; includeHistory?: boolean }): unknown => ({
+  ok: true, scopeKey: defaultDocScope, sessionId: null, assistantId: _body.assistantId ?? null, prepared: false, preparedFingerprint: null,
+})
+const docScriptRequests: Array<{ heading: string; visuals: unknown[]; images: Array<{ mediaType: string }> }> = []
 const sessionCommands: SessionCommand[] = []
 const desktopReplies: Array<{ id: string; ok: boolean; result?: unknown; error?: string }> = []
 const chats: Array<{
@@ -80,8 +98,12 @@ const chats: Array<{
   assistantId?: string
   signal?: AbortSignal
   onDelta?: (text: string) => void
+  onProgress?: (entries: readonly SessionEntry[]) => void
   bindingId?: string
   docKey?: string
+  docSessionId?: string
+  docScope?: string
+  docQuestion?: string | null
   resolve: (reply: ChatReply) => void
 }> = []
 class FakeBridge {
@@ -96,21 +118,31 @@ class FakeBridge {
     return { ok: true }
   }
   chat(text: string, assistantId?: string, signal?: AbortSignal, onDelta?: (text: string) => void, bindingId?: string,
-    options?: { cancelOnAbort?: boolean; docKey?: string }): Promise<ChatReply> {
+    options?: { cancelOnAbort?: boolean; docKey?: string; docSessionId?: string; docScope?: string; docQuestion?: string | null; onProgress?: (entries: readonly SessionEntry[]) => void }): Promise<ChatReply> {
     const deferredReply = deferred<ChatReply>()
-    chats.push({ text, assistantId, signal, onDelta, bindingId, docKey: options?.docKey, resolve: deferredReply.resolve })
+    chats.push({ text, assistantId, signal, onDelta, onProgress: options?.onProgress, bindingId, docKey: options?.docKey,
+      docSessionId: options?.docSessionId, docScope: options?.docScope, docQuestion: options?.docQuestion, resolve: deferredReply.resolve })
     chatEvents.emit('chat')
     return deferredReply.promise
   }
   async reportPetState(): Promise<void> {}
-  async companionRequest(_method: string, route: string, body: { id: string; ok?: boolean; result?: unknown; error?: string }): Promise<{ status: number; body: unknown }> {
+  async companionRequest(method: string, route: string, body: { id: string; ok?: boolean; result?: unknown; error?: string }, subject?: string): Promise<{ status: number; body: unknown }> {
     if (route === '/companion/v1/desktop/claim') return claimDesktopCommand()
     // 讲解/纪要会先查有没有会议+文档成员；默认没有，按用例返回。
     if (route === '/companion/v1/members') return { status: 200, body: presentationMembers }
+    if (route === '/companion/v1/members/doc-dialog') return { status: 200, body: docDialogReceipt(body as unknown as Parameters<typeof docDialogReceipt>[0]) }
+    if (route === '/companion/v1/members/doc-open-native') {
+      nativeOpenRequests.push({ method, subject, body })
+      return nativeOpenReceipt()
+    }
     // 文档预读/关闭是独立文档会话通道，不算桌面命令回执，不进 desktopReplies。
     if (route === '/companion/v1/members/doc-preload') {
       docPreloads.push(body as unknown as { assistantId: string; docKey: string; text: string })
       return { status: 200, body: { ok: docPreloadOk } }
+    }
+    if (route === '/companion/v1/members/doc-script') {
+      docScriptRequests.push(body as unknown as (typeof docScriptRequests)[number])
+      return { status: 200, body: docScriptReply() }
     }
     if (route === '/companion/v1/members/doc-close') {
       docCloses.push(body as unknown as { assistantId: string; docKey: string })
@@ -149,23 +181,36 @@ let wpsInstalled = false
 const readingViews: Array<{ path: string; format: string; content: string; sections: number[] }> = []
 const officeBounds = { x: 1180, y: 120, width: 1200, height: 800 }
 let officeView: FakeOfficeViewWindow
+let awaitOfficeOpen = async (): Promise<void> => {}
+type FakeOfficeOptions = { open(target: string): Promise<any>; read(doc: any): Promise<Uint8Array>; onShown?(): void;
+  onClosed?(doc: { path: string; fingerprint: string }): void; onQaAction?: PresentationQaActionHandler }
 class FakeOfficeViewWindow {
   private doc: { path: string; fingerprint: string; format: string } | null = null
-  private options: { open(target: string): Promise<any>; read(doc: any): Promise<Uint8Array>; onShown?(): void }
-  constructor(options: { open(target: string): Promise<any>; read(doc: any): Promise<Uint8Array>; onShown?(): void }) {
+  private readonly options: FakeOfficeOptions
+  qa: PresentationQa | null = null
+  constructor(options: FakeOfficeOptions) {
     this.options = options
     officeView = this
   }
-  async show(target: string, start?: { index: number }) {
+  async show(target: string, start?: { index: number }, expected?: { fingerprint: string; allowed(): boolean }) {
     const result = await this.options.open(target)
     if (!result.ok) return result
-    this.doc = result.doc
+    await awaitOfficeOpen()
+    if (expected && (!expected.allowed() || result.doc.fingerprint !== expected.fingerprint)) {
+      return { ok: false, error: '阅读请求已失效' }
+    }
     const content = Buffer.from(await this.options.read(result.doc)).toString('utf8')
+    this.doc = result.doc
+    this.qa = null
     readingViews.push({ path: target, format: result.doc.format, content, sections: start ? [start.index] : [] })
     this.options.onShown?.()
     return { ok: true }
   }
   gotoSection(index: number, _pageNumber?: number | null) { readingViews.at(-1)?.sections.push(index) }
+  readonly focused: Array<{ page: number; box: readonly number[] } | null> = []
+  focus(target: { page: number; box: readonly number[] } | null) { this.focused.push(target) }
+  setQa(qa: PresentationQa | null) { if (!this.doc) return false; this.qa = qa; return true }
+  qaAction(action: PresentationQaAction, sessionId: string, text?: string) { return this.options.onQaAction!(action, sessionId, text) }
   isOpen() { return this.doc !== null }
   isShowing(target: string, fingerprint: string) { return this.doc?.path === target && this.doc.fingerprint === fingerprint }
   bounds() { return this.doc === null ? null : { ...officeBounds } }
@@ -173,9 +218,11 @@ class FakeOfficeViewWindow {
   move(next: Partial<typeof officeBounds>) { Object.assign(officeBounds, next); this.simulateShown() }
   resize(next: Partial<typeof officeBounds>) { Object.assign(officeBounds, next); this.simulateShown() }
   simulateShown() { this.options.onShown?.() }
-  close() { this.doc = null }
+  close(notify = true) { const old = this.doc; this.doc = null; this.qa = null; if (old && notify) this.options.onClosed?.(old) }
   registerIpc() { return () => {} }
 }
+// 真的会去拉起 PowerPoint，测试里不许。
+mock.module('../src/main/office-export.ts', { namedExports: { exportPptxSlides: async () => ({ images: [Buffer.from('png'), Buffer.from('png')] }) } })
 mock.module('../src/main/office-view-window.ts', {
   namedExports: { OfficeViewWindow: FakeOfficeViewWindow },
 })
@@ -275,8 +322,8 @@ class FakeNarrator extends Narrator {
   requests: SpeechRequest[] = []
   interrupts: InterruptLevel[] = []
   callbacks: NarratorHooks
-  constructor(open: typeof fakeAudio, hooks: NarratorHooks) {
-    super(open, hooks)
+  constructor(open: typeof fakeAudio, hooks: NarratorHooks, options?: ConstructorParameters<typeof Narrator>[2]) {
+    super(open, hooks, { upcoming: options?.upcoming })
     this.callbacks = hooks
     narrator = this
   }
@@ -389,13 +436,17 @@ mock.module('electron', {
       on(): void {}
       show(): void {}
     },
-    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [authorized] }),
+    dialog: { showOpenDialog: () => pickOpen(),
       showMessageBox: async (options: Record<string, unknown>) => { meetingPresentationDialogs.push(options); return confirmMeetingPresentation() } },
     globalShortcut: { register: () => true, unregister() {}, unregisterAll() {} },
     Menu: { buildFromTemplate: () => ({ popup() {} }) },
     shell: {
       openPath: () => { throw new Error('文档测试不得打开外部应用') },
-      openExternal: () => { throw new Error('文档测试不得打开浏览器') },
+      async openExternal(url: string) {
+        externalUrls.push(url)
+        assert.equal(url, 'dsh://open', '只允许固定的 DSH 唤起 URI')
+        if (dshFocusFails) throw new Error('测试：无法唤起 DSH')
+      },
     },
     // 会议回环声的桌面采集授权（M4-03）：装配时注册一次。文档测试里没有会议在录，
     // 这个 handler 永远不该被调用，给了就报错。
@@ -415,6 +466,7 @@ mock.module('electron', {
       // resize 的结果要能接 setTemplateImage —— macOS 分支会把托盘图标标成单色蒙版。
       createFromPath: () => ({ resize: () => ({ setTemplateImage: () => {} }) }),
       createEmpty: () => ({ setTemplateImage: () => {} }),
+      createFromBuffer: (bytes: Buffer) => ({ isEmpty: () => false, getSize: () => ({ width: 800, height: 600 }), toJPEG: () => bytes }),
     },
     Tray: FakeTray,
     // 装配时会问一次麦克风权限（macOS 上没声明用途说明会被系统直接终止进程）。
@@ -456,7 +508,7 @@ type AsrBeginResult = { ok: boolean; requestId?: string; streaming?: boolean; di
 type AsrTranscribeResult = { ok: boolean; text?: string; error?: string; stale?: boolean }
 let currentAsrRequestId: string | null = null
 /** 真实 IPC 已按请求签发听写授权；后续转写和流式收尾必须携带同一 requestId。 */
-async function beginAsr(options: { bargeIn?: boolean; voiceprint?: boolean } = {}): Promise<AsrBeginResult> {
+async function beginAsr(options: { bargeIn?: boolean; voiceprint?: boolean; documentSessionId?: string } = {}): Promise<AsrBeginResult> {
   const result = await invoke<AsrBeginResult>('asr-begin', options)
   if (result.ok) {
     assert.equal(typeof result.requestId, 'string')
@@ -481,7 +533,7 @@ function qaState(): DocQaState {
   assert.ok(state, '真实主进程应推送问答框状态')
   return state
 }
-/** 回答结束保留可见问答框并继续监听，但绝不自动反问或恢复讲解。 */
+/** 答完先问一句，之后才开始短暂追问窗口，不提前挤走答案。 */
 function assertQaWaiting(expectedAnswer?: string): DocQaState {
   const state = qaState()
   assert.equal(state.visible, true)
@@ -489,6 +541,9 @@ function assertQaWaiting(expectedAnswer?: string): DocQaState {
   assert.equal(state.answerWindowOpen, true)
   assert.ok(state.turns.length > 0)
   if (expectedAnswer !== undefined) assert.equal(state.turns.at(-1)?.answer, expectedAnswer)
+  assert.equal(playingText(), DOC_FOLLOWUP_ACKS[0], '答完先反问，再开麦')
+  assert.equal(finishSentence(true), DOC_FOLLOWUP_ACKS[0])
+  assert.equal(sent<{ maxWaitMs: number }>('doc-followup-listen').at(-1)?.maxWaitMs, 30_000)
   assert.equal(narrator.isSpeaking(), false)
   assert.equal(playing, null)
   assert.equal(outline().active, true, '回答结束后讲解成员仍在场')
@@ -508,13 +563,13 @@ async function chatAt(index: number): Promise<(typeof chats)[number]> {
   while (chats.length <= index) await once(chatEvents, 'chat', { signal: AbortSignal.timeout(2000) })
   return chats[index]
 }
-const DOC_ACK_TEXTS = new Set<string>([...DOC_STOP_ACKS, ...DOC_THINKING_ACKS, ...DOC_RESUME_ACKS, ...DOC_CONTINUE_ACKS])
+const DOC_ACK_TEXTS = new Set<string>([...DOC_STOP_ACKS, ...DOC_THINKING_ACKS, ...DOC_FOLLOWUP_ACKS, ...DOC_RESUME_ACKS, ...DOC_CONTINUE_ACKS])
 function playingText(): string {
   return playing ? Buffer.from(playing.b64, 'base64').toString('utf8') : ''
 }
 /** 讲解即时反馈短句（好的你说/稍等我想一下/继续）是产品行为，测试关心的是正文：先放掉它们。 */
 function drainDocAcks(): void {
-  while (playing && DOC_ACK_TEXTS.has(playingText())) finishSentence()
+  while (playing && DOC_ACK_TEXTS.has(playingText())) finishSentence(true)
 }
 function finishSentence(onlyCurrent = false): string {
   for (;;) {
@@ -555,6 +610,8 @@ before(async () => {
 })
 beforeEach(async () => {
   writeFileSync(documentPath, paragraphs.join('\n\n'), 'utf8')
+  pickedOpenPath = authorized
+  pickOpen = defaultPickOpen
   const roots = await invoke<DocRoots>('doc-add-root')
   assert.ok(roots.roots.includes(authorized), '必须经过原生目录选择 IPC 授权临时文档')
   chats.length = 0
@@ -574,10 +631,18 @@ beforeEach(async () => {
   docPreloadOk = false
   docPreloads.length = 0
   docCloses.length = 0
+  docScriptReply = noDocScript
+  docDialogReceipt = body => ({ ok: true, scopeKey: defaultDocScope, sessionId: null, assistantId: body.assistantId ?? null, prepared: false, preparedFingerprint: null })
+  nativeOpenRequests.length = 0
+  nativeOpenReceipt = defaultNativeOpen
+  externalUrls.length = 0
+  dshFocusFails = false
+  docScriptRequests.length = 0
   wpsInstalled = false
   wpsOpens.length = 0
   meetingPresentationDialogs.length = 0
   readingViews.length = 0
+  awaitOfficeOpen = async () => {}
   fakeMeetingTranscription = false
   fakeAsrText = '测试会议转写'
   fakeTranscribeWav = defaultFakeTranscribeWav
@@ -1051,6 +1116,109 @@ async function independentCommand(id: string, command: string, payload: Record<s
   return reply
 }
 
+test('文档选择只向当前绑定的 DSH 发送授权路径，不解析、发消息或开讲', async () => {
+  presentationMembers = { enabled: true, members: [{ profile: {
+    assistantId: 'member-bailongma', displayName: '小会', enabled: true, capabilities: ['meeting', 'document'],
+  } }] }
+  pickedOpenPath = outsidePath
+  assert.match((await invoke('doc-open-native')).error ?? '', /授权/u)
+  assert.equal(nativeOpenRequests.length, 0)
+  assert.deepEqual(externalUrls, [])
+
+  const file = path.join(authorized, '不先解析的测试.PPTX')
+  writeFileSync(file, '不是 PPTX 字节，但选择时不读取结构')
+  pickedOpenPath = file
+  nativeOpenReceipt = async () => {
+    await nextTurn()
+    assert.deepEqual(externalUrls, process.platform === 'win32' ? ['dsh://open'] : [], '原生窗口须能先于路由确认被唤起')
+    return { status: 200, body: { ok: true, sessionId: 'native-doc-session', opened: true, url: 'https://example.invalid/do-not-open' } }
+  }
+  const opened = await invoke('doc-open-native', outsidePath)
+  assert.equal(opened.ok, true, opened.error)
+  assert.match(opened.reply ?? '', /已在 DSH 打开/u)
+  assert.deepEqual(nativeOpenRequests, [{ method: 'POST', subject: 'owner', body: {
+    docKey: file, bindingId: session.bindingId, assistantId: 'member-bailongma',
+  } }], '只使用原生文件选择的真实路径；不接受渲染层参数，不附正文、图片、提示词或指纹')
+  assert.equal(chats.length + sessionCommands.length + docPreloads.length + docScriptRequests.length, 0)
+  assert.equal(playing, null)
+  assert.equal(sent<DocState>('doc-state').some(state => state.kind === 'outline'), false)
+})
+
+test('取消选文件不发请求，连点和工作区切换不能沿用旧选择', async () => {
+  pickOpen = async () => ({ canceled: true, filePaths: [] })
+  assert.deepEqual(await invoke('doc-open-native'), { ok: true })
+  const pending = deferred<Awaited<ReturnType<typeof defaultPickOpen>>>()
+  pickOpen = () => pending.promise
+  const opening = invoke('doc-open-native')
+  assert.match((await invoke('doc-open-native')).error ?? '', /正在打开/u)
+  bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, bindingId: '新工作区绑定' } })
+  pending.resolve({ canceled: false, filePaths: [documentPath] })
+  assert.match((await opening).error ?? '', /工作区已变化/u)
+  assert.equal(nativeOpenRequests.length, 0)
+  assert.deepEqual(externalUrls, [])
+  bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session } })
+})
+
+test('文档对话区分宿主错误、未切换窗口和原生打开成功', async () => {
+  pickedOpenPath = documentPath
+  nativeOpenReceipt = async () => ({ status: 409, body: { ok: false, code: 'STALE_BINDING', message: '绑定已失效' } })
+  assert.deepEqual(await invoke('doc-open-native'), { ok: false, error: '绑定已失效' })
+  assert.deepEqual(nativeOpenRequests[0]?.body, { docKey: documentPath, bindingId: session.bindingId })
+  nativeOpenReceipt = async () => ({ status: 200, body: { ok: true, sessionId: '目标会话', opened: false, url: 'file:///do-not-open' } })
+  assert.match((await invoke('doc-open-native')).reply ?? '', /未自动切换.*目标会话/u)
+  nativeOpenReceipt = defaultNativeOpen
+  dshFocusFails = true
+  const opened = await invoke('doc-open-native')
+  assert.equal(opened.ok, true)
+  if (process.platform === 'win32') assert.match(opened.reply ?? '', /手动切换/u)
+  assert.ok(externalUrls.every(url => url === 'dsh://open'))
+})
+
+test('宿主只能在当前绑定核验真实路径和版本；按用户要求读取 PPTX 时才返回指定段落', async () => {
+  const verified = await independentCommand('核验文档', 'document.verify', { path: documentPath })
+  assert.equal(verified.ok, true, verified.error)
+  assert.deepEqual(verified.result, { path: documentPath }, '默认核验只回路径')
+  assert.equal((await independentCommand('拒绝其他绑定', 'document.verify', { path: documentPath, bindingId: '旧绑定' })).ok, false)
+  assert.equal((await independentCommand('拒绝越权文档', 'document.verify', { path: outsidePath, includeFingerprint: true })).ok, false)
+  assert.equal((await independentCommand('拒绝名字搜索', 'document.verify', { path: '讲解样本.txt' })).ok, false)
+  assert.equal((await independentCommand('拒绝无效版本标志', 'document.verify', { path: documentPath, includeFingerprint: 'true' })).ok, false)
+  const { default: JSZip } = await import('jszip')
+  const zip = new JSZip()
+  const slide = (title: string, body: string) => `<p:sld><a:p><a:r><a:t>${title}</a:t></a:r></a:p><a:p><a:r><a:t>${body}</a:t></a:r></a:p></p:sld>`
+  zip.file('ppt/slides/slide1.xml', slide('标题'.repeat(110) + '标题最后的文字也要保留', '开头正文'))
+  zip.file('ppt/slides/slide2.xml', slide('最后一页', '不能漏掉的结尾正文'))
+  zip.file('ppt/slides/_rels/slide2.xml.rels', '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide2.xml"/></Relationships>')
+  zip.file('ppt/notesSlides/notesSlide2.xml', '<p:notes><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>最后一页讲者备注</a:t></a:r></a:p></p:txBody></p:sp></p:notes>')
+  const file = path.join(authorized, 'AI-Prep.PPTX')
+  writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
+  const version = await independentCommand('只核验路径和版本', 'document.verify', { path: file, includeFingerprint: true })
+  assert.equal(version.ok, true, version.error)
+  const { fingerprint } = version.result as { fingerprint: string }
+  assert.match(fingerprint, /^\d+:[a-f0-9]{64}$/u)
+  assert.deepEqual(version.result, { path: file, fingerprint }, '不要返回正文、画面或提纲')
+  assert.equal((await independentCommand('拒绝替换预期版本', 'document.verify', { path: file, includeFingerprint: true, fingerprint: '旧版本' })).ok, false)
+  const material = await independentCommand('不再提供PPTX全文出口', 'document.material', { path: file })
+  assert.equal(material.ok, false)
+  assert.equal(material.result, undefined)
+  const passage = await independentCommand('只读取点名的页', 'document.read', { path: file, section: 1, fingerprint })
+  assert.equal(passage.ok, true, passage.error)
+  const { sections } = passage.result as { sections: Array<{ text: string }> }
+  assert.equal(sections.length, 1)
+  assert.match(sections[0].text, /不能漏掉的结尾正文/u)
+  assert.doesNotMatch(sections[0].text, /开头正文/u)
+  writeFileSync(file, '已修改')
+  assert.equal((await independentCommand('文档改变拒绝旧版本', 'document.verify', { path: file, fingerprint })).ok, false)
+  const stale = await independentCommand('文档改变不发新版正文', 'document.read', { path: file, section: 0, fingerprint })
+  assert.equal(stale.ok, false)
+  assert.equal(stale.result, undefined)
+  truncateSync(file, 8 * 1024 * 1024 + 1)
+  const large = await independentCommand('大文档仍可以交接路径', 'document.verify', { path: file, includeFingerprint: true })
+  assert.equal(large.ok, true, large.error)
+  assert.deepEqual(large.result, { path: file })
+  assert.equal((await independentCommand('大文档不冒充版本核验', 'document.verify', { path: file, fingerprint })).ok, false)
+  assert.equal(chats.length, 0)
+})
+
 test('独立录音须本人确认，只启动录音，不读取或讲解文档', async () => {
   confirmMeetingPresentation = async () => ({ response: 0 })
   let meetingId = ''
@@ -1144,6 +1312,356 @@ test('独立文档讲解不打开录音，并等当前会话空闲才开始', as
   assert.equal((await invoke<{ recording: boolean }>('meeting-state')).recording, false)
 })
 
+async function writeQueuedPptx(name: string): Promise<string> {
+  const { default: JSZip } = await import('jszip')
+  const zip = new JSZip()
+  zip.file('ppt/slides/slide1.xml', '<p:sld><a:p><a:r><a:t>演讲测试</a:t></a:r></a:p><a:p><a:r><a:t>这是第一页正文。</a:t></a:r></a:p></p:sld>')
+  const file = path.join(authorized, name)
+  writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
+  return file
+}
+
+test('网页发起独立讲解：PPT 先开窗，当前轮结束才交接并讲正文', async () => {
+  const file = await writeQueuedPptx('排队讲解.pptx')
+  presentationMembers = { enabled: true, members: [{ profile: {
+    assistantId: 'member-queued-pptx', displayName: '读者', enabled: true, capabilities: ['meeting', 'document'],
+  } }] }
+  await invoke('save-settings', { memberHandover: true, docSpeechMode: 'source' })
+  bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'running' } })
+  try {
+    const accepted = await independentCommand('网页请求打开并讲解', 'document.presentation.start', { documentPath: file })
+    assert.equal(accepted.ok, true, accepted.error)
+    assert.equal((accepted.result as { state: string }).state, 'waiting-to-present')
+    await until(() => readingViews.length > 0 || narrator.requests.length > 0, '先打开阅读窗')
+    assert.equal(readingViews.at(-1)?.path, file, '不能只播交接语，PPT 必须已经打开')
+    assert.equal(narrator.requests.length, 0, '主会话还在处理，不得提前播报交接')
+    assert.equal(chats.length + docPreloads.length + docScriptRequests.length, 0, '等开讲时只在本机打开，不向模型发送内容')
+    const waiting = await independentCommand('等待中查询阅读窗', 'document.presentation.control', { action: 'status' })
+    assert.equal((waiting.result as { viewOpened?: boolean }).viewOpened, true)
+
+    bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
+    await until(() => playing !== null, '当前轮结束后开始交接')
+    for (let i = 0; i < 12 && !playing?.id.startsWith('doc:'); i++) {
+      finishSentence(true)
+      await until(() => playing !== null, '交接结束后继续到正文')
+    }
+    assert.ok(playing?.id.startsWith('doc:'), '真正把第一页正文交给播放器')
+    assert.equal(readingViews.length, 1, '开讲沿用已经打开的阅读窗')
+    assert.equal(outline().assistantId, 'member-queued-pptx')
+  } finally {
+    bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
+    await prompt('结束讲解')
+    officeView.close()
+    rmSync(file, { force: true })
+  }
+})
+
+test('PPT 开窗过程中断线：说明取消原因，恢复连接也不执行旧请求', async () => {
+  const file = await writeQueuedPptx('断线预览.pptx')
+  const opening = deferred<void>()
+  const release = deferred<void>()
+  awaitOfficeOpen = () => { opening.resolve(); return release.promise }
+  bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'running' } })
+  try {
+    assert.equal((await independentCommand('断线前受理', 'document.presentation.start', { documentPath: file })).ok, true)
+    await opening.promise
+    bridgeCallbacks.onStatus('disconnected')
+    assert.match(sent<string>('doc-notice').at(-1) ?? '', /连接中断/u)
+    release.resolve()
+    bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
+    const status = await independentCommand('重连查询旧请求', 'document.presentation.control', { action: 'status' })
+    assert.equal(status.ok, true, status.error)
+    const result = status.result as { state: string; viewOpened: boolean }
+    assert.equal(result.state, 'cancelled')
+    assert.equal(result.viewOpened, false)
+    assert.equal(readingViews.length + narrator.requests.length + chats.length, 0)
+  } finally {
+    release.resolve()
+    officeView.close()
+    rmSync(file, { force: true })
+  }
+})
+
+test('等待开讲时本人关了 PPT：不重开，不播报', async () => {
+  const file = await writeQueuedPptx('关掉预览.pptx')
+  bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'running' } })
+  try {
+    assert.equal((await independentCommand('受理待关窗口', 'document.presentation.start', { documentPath: file })).ok, true)
+    await until(() => readingViews.length === 1, '阅读窗口打开')
+    officeView.close()
+    bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
+    const status = await independentCommand('关闭后查询', 'document.presentation.control', { action: 'status' })
+    const result = status.result as { state: string; viewOpened: boolean; error: string }
+    assert.equal(result.state, 'cancelled')
+    assert.equal(result.viewOpened, false)
+    assert.match(result.error, /阅读窗口已关闭/u)
+    assert.equal(readingViews.length, 1)
+    assert.equal(narrator.requests.length + chats.length, 0)
+  } finally { rmSync(file, { force: true }) }
+})
+
+test('讲解追问始终留在同一个文档会话：未预读，第二问没有疑问词也不跳走', async () => {
+  const prelude = await startExplanation()
+  assert.equal(prelude.docKey, documentPath)
+  await answer(prelude, '授权范围说明。')
+  const first = prompt('这段是什么意思？', true)
+  const q1 = await chatAt(1)
+  assert.equal(q1.docKey, documentPath)
+  await answer(q1, '第一个回答。')
+  assert.equal((await first).ok, true)
+  assert.equal(finishSentence(), '第一个回答。')
+  const second = prompt('再举个例子', true)
+  const q2 = await chatAt(2)
+  assert.equal(q2.docKey, q1.docKey)
+  assert.equal(q2.assistantId, q1.assistantId)
+  assert.match(q2.text, /再举个例子/u)
+  await answer(q2, '第二个回答。')
+  assert.equal((await second).ok, true)
+  assert.equal(finishSentence(), '第二个回答。')
+  assert.equal(qaState().turns.length, 2)
+})
+
+test('没有内置阅读窗时，讲解问答默认收起；主动打开仍可打字并看过程', async () => {
+  await answer(await startExplanation())
+  const id = outline().sessionId
+  assert.equal(qaState().visible, false)
+  assert.deepEqual(qaState().turns, [])
+  send('doc-qa-show', id)
+  assert.equal(qaState().visible, true)
+  assert.equal(qaState().documentSessionId, id)
+
+  assert.equal((await invoke('doc-qa-send', '旧文档会话', '问题')).ok, false)
+  const first = invoke('doc-qa-send', id, '解释一下这里的发送邮件功能。')
+  const request = await chatAt(1)
+  assert.equal(request.bindingId, session.bindingId)
+  assert.equal(request.assistantId, '讲解助理')
+  assert.equal(request.docKey, documentPath)
+  assert.equal(sessionCommands.length, 0)
+  const process = [
+    { id: 'r', kind: 'think', text: '梳理文档相关段落', role: 'assistant', seq: 1 },
+    { id: 't', kind: 'tool', name: 'read', text: '读取样本', status: 'running', role: 'assistant', seq: 2 },
+  ] satisfies SessionEntry[]
+  assert.ok(request.onProgress)
+  request.onProgress(process)
+  assert.deepEqual(qaState().turns.at(-1)?.process, process)
+  assert.equal(qaState().status, 'running')
+  request.onProgress([process[0], { ...process[1], result: '找到了相关段落', status: 'completed' }])
+  await answer(request, '这里说明的是邮件审批流程。')
+  assert.equal((await first).ok, true)
+  assert.equal(qaState().turns.at(-1)?.process.at(-1)?.status, 'completed')
+  assert.equal(qaState().turns.at(-1)?.answer, '这里说明的是邮件审批流程。')
+
+  const second = invoke('doc-qa-send', id, '再举个例子')
+  const next = await chatAt(2)
+  assert.equal(next.docKey, request.docKey)
+  request.onProgress([]) // 上一问迟到的数据不能改第二问，也不能替换上一问的最终过程。
+  assert.equal(qaState().turns[0].process.length, 2)
+  assert.deepEqual(qaState().turns[1].process, [])
+  await answer(next, '第二个回答。')
+  assert.equal((await second).ok, true)
+})
+
+test('讲解主窗先显示原页，打开问答后按真正开始播的句序滚动，继续正文收起', async () => {
+  const file = await writeQueuedPptx('阅读主窗问答.pptx')
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    const id = outline().sessionId
+    assert.deepEqual(officeView.qa, { sessionId: id, visible: false }, '开讲只加工具栏“提问”')
+    assert.equal(qaState().visible, false)
+    finishSentence()
+    await answer(await chatAt(0), '这一句是幻灯片的讲解正文。')
+
+    const shown = await officeView.qaAction('show', id)
+    assert.equal(shown.ok, true)
+    assert.equal(officeView.qa?.visible, true)
+    assert.equal(qaState().visible, false, '阅读窗出现后不再重叠头顶框')
+    assert.equal(narrator.isSpeaking(), false, '主动打开提问时先暂停正文')
+
+    const spoken = invoke('doc-qa-send', id, '能举个例子吗？', true)
+    const chat = await chatAt(1)
+    assert.equal(chat.docKey, file)
+    assert.equal(chat.assistantId, '讲解助理')
+    assert.equal(sessionCommands.length, 0)
+    const first = '回答的第一句解释如何选择文档。'
+    const second = '第二句说明如何限定授权范围。'
+    const fullAnswer = `> 这一行是原文引用，不进入朗读。\n\n${first}${second}`
+    assert.ok(chat.onProgress)
+    chat.onProgress([{ id: 't', seq: 1, role: 'assistant', kind: 'tool', name: 'read', text: '样本', status: 'running' }])
+    assert.equal(officeView.qa?.process?.[0]?.status, 'running')
+    assert.equal(officeView.qa?.spoken, undefined)
+    assert.ok(chat.onDelta)
+    chat.onDelta(fullAnswer)
+    assert.equal(officeView.qa?.answer, fullAnswer, '文字先显示；未定稿不抢先播放引用')
+    await answer(chat, fullAnswer)
+    assert.equal((await spoken).ok, true)
+    while (DOC_ACK_TEXTS.has(playingText())) finishSentence(true)
+    assert.equal(officeView.qa?.answer, fullAnswer)
+    assert.equal(officeView.qa?.spoken, undefined, '生成并入队都不冒充已朗读')
+    deliver({ started: { id: '别的会话#0' } })
+    assert.equal(officeView.qa?.spoken, undefined)
+    assert.ok(playing)
+    deliver({ started: { id: playing.id } })
+    assert.deepEqual(officeView.qa?.spoken, { turnId: officeView.qa?.turnId, index: 0, text: first })
+    assert.equal(officeView.qa?.playing, true)
+    assert.equal(finishSentence(), first)
+    assert.equal(officeView.qa?.playing, false)
+    assert.ok(playing)
+    const oldAnswerId = playing.id
+    deliver({ started: { id: oldAnswerId } })
+    assert.deepEqual(officeView.qa?.spoken, { turnId: officeView.qa?.turnId, index: 1, text: second })
+    assert.equal(finishSentence(), second)
+    assert.equal(officeView.qa?.visible, true, '回答播完不自动挤走还在阅读的人')
+    assert.equal((await officeView.qaAction('resume', id)).ok, true)
+    assert.deepEqual(officeView.qa, { sessionId: id, visible: false })
+    deliver({ started: { id: oldAnswerId } })
+    assert.deepEqual(officeView.qa, { sessionId: id, visible: false }, '迟到的回执不能再次打开问答')
+    assert.equal(playingText(), '这一句是幻灯片的讲解正文。')
+    const lecture = playing?.id
+    assert.equal((await officeView.qaAction('expand', id)).ok, true)
+    assert.equal(playing?.id, lecture, '点最右侧箭头只展开问答，不打断正文')
+    assert.equal(officeView.qa?.answer, fullAnswer, '继续讲解不丢本场答复，展开仍能回看')
+    assert.equal((await officeView.qaAction('dismiss', id)).ok, true)
+    assert.equal(playing?.id, lecture)
+    officeView.close()
+    assert.equal(officeView.qa, null)
+    assert.equal((await officeView.qaAction('show', id)).ok, false)
+  } finally { rmSync(file, { force: true }) }
+})
+
+test('无效插话转写完后，同一正文句立刻重新监听固定词，不用等下一段', async () => {
+  await answer(await startExplanation(), '这句讲解持续播放，用来检查没有新的播放状态变更时是否能恢复打断。')
+  const id = outline().sessionId
+  const grants = () => invoke<AudioGrantsPayload>('audio-sync')
+  const utterance = playing?.id
+  assert.ok(utterance)
+  assert.equal((await grants()).bargeIn, true)
+  for (const text of ['', '旁边的闲聊', '停一下。']) {
+    send('barge-in-detected')
+    const capture = await beginAsr({ bargeIn: true, documentSessionId: id })
+    assert.equal(capture.ok, true)
+    assert.equal((await grants()).dictation, true)
+    fakeTranscribeWav = async () => ({ ok: true, text })
+    const result = await transcribeAsr(capture.requestId!, text ? 'AA==' : '')
+    assert.equal(result.text ?? '', text)
+    assert.equal(playing?.id, utterance)
+    assert.equal((await grants()).dictation, false)
+    assert.equal((await grants()).bargeIn, true, '无论识别是什么都把识别权还给当前正文的检测器')
+  }
+  send('speech-stop', true)
+  assert.equal(playing, null)
+})
+
+test('检测到插话却没交接成功，同一个正文句的监听在超时后恢复', async () => {
+  await answer(await startExplanation(), '这句一直播放，不等下一段就要能再喊口令。')
+  const utterance = playing?.id
+  assert.ok(utterance)
+  const grants = () => invoke<AudioGrantsPayload>('audio-sync')
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    send('barge-in-detected')
+    assert.equal((await grants()).bargeIn, true)
+    mock.timers.tick(4_001)
+    assert.equal(playing?.id, utterance)
+    assert.equal((await grants()).bargeIn, true, '交接超时不能让正在讲的这一句一直失去监听')
+    send('barge-in-detected')
+    const capture = await beginAsr({ bargeIn: true, documentSessionId: outline().sessionId })
+    assert.equal(capture.ok, true)
+    assert.equal((await grants()).dictation, true)
+    await transcribeAsr(capture.requestId!, '')
+  } finally { mock.timers.reset() }
+  send('speech-stop', true)
+})
+
+test('识别到讲解口令后保留原听写授权，完整问题从同一 requestId 转写', async () => {
+  await answer(await startExplanation())
+  const id = outline().sessionId
+  const grants = () => invoke<AudioGrantsPayload>('audio-sync')
+  const capture = await beginAsr({ bargeIn: true, documentSessionId: id })
+  assert.equal(capture.ok, true)
+  const requestId = capture.requestId!
+  const stopStream = await invoke<{ stale?: boolean }>('asr-stream-stop', requestId, true)
+  assert.equal(stopStream.stale, undefined)
+  fakeTranscribeWav = async () => ({ ok: true, text: '停一下。' })
+  const command = await invoke<AsrTranscribeResult>('asr-transcribe', requestId, 'AA==', true)
+  assert.equal(command.text, '停一下。')
+  assert.equal((await grants()).dictation, true)
+  send('speech-stop', true)
+  send('doc-qa-show', id)
+  assert.equal(playing, null)
+  assert.equal(qaState().visible, true, '识别到口令就展开，不必等问题转写完')
+  assert.equal((await grants()).dictation, true, '暂停正文不撤回正在接话的听写授权')
+  fakeTranscribeWav = async () => ({ ok: true, text: '提醒功能是怎么实现的？' })
+  const question = await transcribeAsr(requestId, 'AA==')
+  assert.equal(question.text, '提醒功能是怎么实现的？')
+  assert.equal((await grants()).dictation, false)
+  assert.equal((await invoke<AsrTranscribeResult>('asr-transcribe', requestId, 'AA==', true)).stale, true)
+})
+
+test('讲解问答的等待语播报失败时，不取消实际回答，也不把下一问锁住', async () => {
+  const file = await writeQueuedPptx('问答音频失败.pptx')
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    const id = outline().sessionId
+    finishSentence()
+    await answer(await chatAt(0), '文档正文。')
+    const pending = invoke('doc-qa-send', id, '请说明这一张幻灯片。', true)
+    const chat = await chatAt(1)
+    assert.ok(DOC_ACK_TEXTS.has(playingText()))
+    deliver({ ok: false, error: '隔离语音失败' })
+    assert.equal(chat.signal?.aborted, false)
+    assert.equal(officeView.qa?.speechFailed, true)
+    await answer(chat, '语音没播，但这段文字照常送达。')
+    assert.equal((await pending).ok, true)
+    assert.equal(officeView.qa?.answer, '语音没播，但这段文字照常送达。')
+    assert.equal(officeView.qa?.pending, false)
+    drainDocAcks()
+    assert.equal(narrator.isSpeaking(), false)
+    const next = officeView.qaAction('send', id, '第二个问题')
+    await answer(await chatAt(2), '可以继续提问。')
+    assert.equal((await next).ok, true)
+  } finally { rmSync(file, { force: true }) }
+})
+
+test('关 PPT 立即结束讲解，迟到回复不能把读者和问答麦克风拉回来', async () => {
+  const file = await writeQueuedPptx('关窗收尾.pptx')
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    finishSentence()
+    await answer(await chatAt(0), '第一段讲解。')
+    const question = prompt('能举个例子吗？', true)
+    const q = await chatAt(1)
+    const documentSessionId = outline().sessionId
+    const capture = await invoke<{ requestId: string; ok: boolean }>('asr-begin', { bargeIn: true, documentSessionId })
+    assert.equal(capture.ok, true)
+    officeView.close()
+    assert.equal(q.signal?.aborted, true)
+    q.onDelta?.('不该显示的迟到增量')
+    q.resolve({ ok: true, reply: '不该播放的迟到回答。' })
+    await question
+    const grants = await invoke<AudioGrantsPayload>('audio-sync')
+    assert.equal(grants.bargeIn, false)
+    assert.equal(grants.dictation, false)
+    assert.equal((await invoke<AsrTranscribeResult>('asr-transcribe', capture.requestId, '')).stale, true)
+    assert.equal((await invoke('asr-begin', { bargeIn: true, documentSessionId })).ok, false, '关窗前排队的收音不能重新取得授权')
+    assert.equal(qaState().visible, false)
+    assert.deepEqual(qaState().turns, [])
+    assert.deepEqual(sent<DocState>('doc-state').at(-1), { kind: 'idle' })
+    assert.equal(playing, null)
+  } finally { rmSync(file, { force: true }) }
+})
+
+test('口语结束并关闭文档由本机处理，不送读者模型', async () => {
+  // 和讲解样本一起由 after 清理隔离目录，不在中止播放的同一拍删除文档。
+  const file = await writeQueuedPptx('exit-command.pptx')
+  assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+  const result = await invoke('doc-end', '嗯，停止演讲关闭文档。')
+  assert.equal(result.ok, true, result.error)
+  assert.equal(officeView.isOpen(), false)
+  assert.equal(narrator.isSpeaking(), false)
+  assert.equal(chats.length + sessionCommands.length, 0)
+  assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, false)
+})
+
 test('已有录音时单独讲解可组合，停止讲解不停止录音', async () => {
   confirmMeetingPresentation = async () => ({ response: 0 })
   const started = await invoke<{ ok: boolean; meetingId: string }>('meeting-start', meetingConsent)
@@ -1229,7 +1747,10 @@ test('等待时文档变化或会话换绑不会启动独立讲解', async () =>
   assert.equal((await independentCommand('等待文档变化', 'document.presentation.start', { documentPath })).ok, true)
   writeFileSync(documentPath, '等待期间内容已变更。', 'utf8')
   bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
-  await new Promise(resolve => setTimeout(resolve, 100))
+  const deadline = AbortSignal.timeout(3000)
+  while (!sent<string>('doc-notice').some(text => /文档、会议或授权已变化/u.test(text))) {
+    await once(uiEvents, 'message', { signal: deadline })
+  }
   const status = await independentCommand('变更后状态', 'document.presentation.control', { action: 'status' })
   assert.equal((status.result as { state: string }).state, 'failed')
   assert.equal(chats.length, 0)
@@ -1268,7 +1789,10 @@ test('受理期过后文档变化仍不会启动独立讲解', async () => {
   await new Promise(resolve => setTimeout(resolve, 600))
   writeFileSync(documentPath, '受理期过后内容已变更。', 'utf8')
   bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
-  await new Promise(resolve => setTimeout(resolve, 100))
+  const deadline = AbortSignal.timeout(3000)
+  while (!sent<string>('doc-notice').some(text => /文档、会议或授权已变化/u.test(text))) {
+    await once(uiEvents, 'message', { signal: deadline })
+  }
   const status = await independentCommand('变更后状态', 'document.presentation.control', { action: 'status' })
   assert.equal((status.result as { state: string }).state, 'failed')
   assert.equal(chats.length, 0)
@@ -1436,27 +1960,33 @@ test('独立讲解的插话可交接听写、识别并发送，回答结束后�
     await nextTurn()
     await new Promise(resolve => setTimeout(resolve, 1500))
     assert.equal(narrator.isSpeaking(), false, '识别过程中不能抢先续讲')
-    fakeAsrText = '停一下，测试会议转写'
+    fakeAsrText = '停一下，这段的转写是怎么做的？'
     const recognized = await transcribeAsr(granted.requestId!, Buffer.from('隔离音频').toString('base64'))
     assert.equal(recognized.ok, true, recognized.error)
     // 渲染层把口令剥掉后再发问；这里模拟它交给会话的那一句。
-    const asking = prompt('测试会议转写', true)
+    const asking = prompt('这段的转写是怎么做的？', true)
     const question = await chatAt(0)
-    assert.ok(question.text.endsWith('测试会议转写'), '口令后的内容必须交给当前会话')
+    assert.ok(question.text.includes('这段的转写是怎么做的？'), '口令后的问题随文档上下文交给讲解会话')
     assert.ok(!question.text.includes('停一下'), '口令本身不能当成提问发出去')
     await answer(question, '隔离回答。')
     assert.equal((await asking).ok, true)
     const beforeAnswer = narrator.requests.length
-    assert.equal(finishSentence(), '隔离回答。')
-    assertQaWaiting('隔离回答。')
-    assert.equal(narrator.requests.length, beforeAnswer, '回答结束后不自动反问或续讲')
-    // 超过旧 5 秒窗口也不得自行恢复；现在只有明确指令或渲染层 timeout 能接手。
-    await new Promise(resolve => setTimeout(resolve, 6100))
-    assert.equal(narrator.requests.length, beforeAnswer)
-    assert.equal(playing, null)
-    assert.equal((await prompt('继续讲解', true)).ok, true)
+    mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() })
+    try {
+      assert.equal(finishSentence(), '隔离回答。')
+      assertQaWaiting('隔离回答。')
+      assert.equal(narrator.requests.length, beforeAnswer + 1, '反问已播，短时间静默后续讲')
+      const captured = await beginAsr({ bargeIn: true, documentSessionId: outline().sessionId })
+      assert.ok(captured.ok && captured.requestId)
+      send('doc-followup-speech', outline().sessionId, captured.requestId)
+      mock.timers.tick(5_000)
+      assert.equal(chats.length, 1, '已开口时不能打断正在转写的问题')
+      await transcribeAsr(captured.requestId)
+      mock.timers.tick(5_250)
+      assert.equal(sent<{ maxWaitMs: number }>('doc-followup-listen').at(-1)?.maxWaitMs, 0)
+    } finally { mock.timers.reset() }
     await answer(await chatAt(1), '继续原来的文档。')
-    assert.ok(playing, '本人明确说继续讲解后才恢复')
+    assert.ok(playing, '没人再问时自动恢复')
   } finally { wiring.dispose(); fakeAsrText = '测试会议转写' }
 })
 
@@ -1939,7 +2469,7 @@ test('会议讲解中插话先停播，回答结束后保留问答框，明确�
     send('barge-in-detected')
     await nextTurn()
     assert.equal(narrator.isSpeaking(), true, '只检出人声不能停讲解')
-    // 识别出“停一下”后停这一句；回答结束后仍保留问答框，等待明确指令。
+    // 识别出“停一下”后停这一句；回答结束后保留问答框并等追问/明确指令。
     send('speech-stop', true)
     await nextTurn()
     assert.equal(narrator.isSpeaking(), false)
@@ -1950,8 +2480,10 @@ test('会议讲解中插话先停播，回答结束后保留问答框，明确�
     const beforeAnswer = narrator.requests.length
     assert.equal(finishSentence(), '只读可以避免误改原件。')
     assertQaWaiting('只读可以避免误改原件。')
-    assert.equal(narrator.requests.length, beforeAnswer, '回答结束不自动反问或续讲')
-    assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, true, '回答结束后仍保留插话授权')
+    assert.equal(narrator.requests.length, beforeAnswer + 1, '只反问，尚未续讲')
+    const grants = await invoke<AudioGrantsPayload>('audio-sync')
+    assert.equal(grants.bargeIn, false, '回答结束后归还讲解收音授权')
+    assert.equal(grants.meetingId, prepared.meetingId, '讲解收音和独立会议录音分开')
     assert.equal((await prompt('继续讲解', true)).ok, true)
     await until(() => narrator.requests.at(-1)?.fromIndex === 1, '明确继续后从原句恢复')
     assert.equal(narrator.requests.at(-1)?.fromIndex, 1, '只能从尚未完整播完的句子继续')
@@ -2127,6 +2659,10 @@ test('隔离黄金链：双轨讲解、停录转写、本人确认文件、审�
   let runtime: import('../../dsh-personal-assistant/src/task-runtime.ts').CompanionTaskRuntime | undefined
   let team: import('../../dsh-personal-assistant/src/team-domain.ts').TeamStore | undefined
   try {
+    // 假人声是 [0, 50]ms。助理区间会外扩 200ms，须先隔开，否则时序不同会把整条假人声裁掉。
+    await new Promise(resolve => setTimeout(resolve, 275))
+    const recording = await invoke<{ live: { captions: Array<{ track: string; status: string }> } | null }>('meeting-state')
+    assert.deepEqual(recording.live?.captions.filter(item => item.status === 'ok').map(item => item.track).sort(), ['loopback', 'mic'])
     bridgeCallbacks.onEvent?.({ type: 'session/update', payload: { ...session, status: 'idle' } })
     for (let i = 0; i < 50 && !playing; i++) await new Promise(resolve => setTimeout(resolve, 10))
     assert.ok(playing)
@@ -2136,12 +2672,6 @@ test('隔离黄金链：双轨讲解、停录转写、本人确认文件、审�
       finishSentence()
     }
     await nextTurn()
-    // 负载高时采集块可能还没到就停录，转写会空。等至少一条实时字幕再停，消除偶发。
-    for (let i = 0; i < 200; i++) {
-      const st = await invoke<{ captions?: unknown[] }>('meeting-state')
-      if ((st.captions?.length ?? 0) > 0) break
-      await new Promise(resolve => setTimeout(resolve, 10))
-    }
     bridgeCallbacks.onEvent?.({ type: 'desktop/command', payload: { id: '黄金链停录', command: 'meeting.presentation.finish',
       payload: { presentationId: prepared.presentationId }, expiresAt: Date.now() + 10_000 } })
     for (let i = 0; i < 50 && sent('meeting-stopping').length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
@@ -2844,7 +3374,7 @@ test('讲解暂停后又打断了一次回答：一句“继续”不替用户�
   assert.ok(playing, '明确说继续讲解后从原句接着讲')
 })
 
-test('评委插话：检出人声不停，明确口令才打断；回答结束后保留问答框并等待明确指令', async () => {
+test('评委插话：检出人声不停，明确口令才打断；答完询问是否继续', async () => {
   await answer(await startExplanation())
   assert.equal(finishSentence(), '先说明授权范围。')
   // 第 2 段正在播：讲解场景下主进程据此开插话监听
@@ -2869,10 +3399,10 @@ test('评委插话：检出人声不停，明确口令才打断；回答结束�
   assertQaWaiting('只读是为了避免误改原始资料。')
   const afterAnswer = narrator.requests.length
   await nextTurn()
-  assert.equal(narrator.requests.length, afterAnswer, '答完不自动反问或续讲')
-  assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, true, '回答结束后插话授权仍在')
+  assert.equal(narrator.requests.length, afterAnswer, '反问后先等追问，不立刻抢话')
+  assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, false, '保留问答框不等于答完继续监听')
 
-  // 只有本人明确说“继续”才恢复，且这句指令不发给模型。
+  // 本人可以提前结束等待，立即续讲；这句指令不发给模型。
   const chatsBefore = chats.length
   assert.equal((await prompt('继续', true)).ok, true)
   assert.equal(chats.length, chatsBefore, '"继续"是给讲解链的指令，不该发给模型')
@@ -2883,7 +3413,7 @@ test('评委插话：检出人声不停，明确口令才打断；回答结束�
   await nextTurn()
 })
 
-test('问答框手动收起只改可见性，不恢复讲解且仍保留回答后的插话授权', async () => {
+test('问答框手动收起只改可见性，不提前恢复讲解或重新开麦', async () => {
   await answer(await startExplanation())
   assert.equal(finishSentence(), '先说明授权范围。')
   send('barge-in-detected')
@@ -2896,6 +3426,7 @@ test('问答框手动收起只改可见性，不恢复讲解且仍保留回答�
   assert.equal(finishSentence(), '只读是为了避免误改原始资料。')
   assertQaWaiting('只读是为了避免误改原始资料。')
   const requests = narrator.requests.length
+  const followups = sent('doc-followup-listen').length
 
   send('doc-qa-dismiss')
   await nextTurn()
@@ -2908,7 +3439,8 @@ test('问答框手动收起只改可见性，不恢复讲解且仍保留回答�
   assert.equal(narrator.isSpeaking(), false)
   assert.equal(playing, null)
   assert.equal(outline().active, true, '讲解成员仍在场')
-  assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, true, '收起画面后仍等待语音指令')
+  assert.equal((await invoke<AudioGrantsPayload>('audio-sync')).bargeIn, false, '收起画面后也不能重新开启插话监听')
+  assert.equal(sent('doc-followup-listen').length, followups, '不影响已经开启的一次追问窗口')
 
   assert.equal((await prompt('继续讲解', true)).ok, true)
   await until(() => narrator.requests.at(-1)?.fromIndex === 1, '明确继续后恢复原句')
@@ -2942,6 +3474,19 @@ test('“停一下”无人提问由渲染层 6 秒窗口发起 doc-resume timeo
   assert.equal(finishSentence(), '再解释目录边界。')
   send('speech-stop')
   await nextTurn()
+})
+
+test('明确休息时手动问一句，回答后不自动重新开麦或续讲', async () => {
+  await answer(await startExplanation())
+  const id = outline().sessionId
+  send('speech-stop', false, true)
+  const asking = invoke('doc-qa-send', id, '为什么只读？', true)
+  await answer(await chatAt(1), '为了不误改原件。')
+  assert.equal((await asking).ok, true)
+  assert.equal(finishSentence(), '为了不误改原件。')
+  assert.equal(playing, null)
+  assert.equal(sent('doc-followup-listen').length, 0)
+  assert.equal(outline().narrating, false)
 })
 
 test('演讲视口按 sessionId 缓存，内置窗口移动缩放和隐藏后台只抬层级不追站位', async () => {
@@ -3048,78 +3593,62 @@ test('没点名视图且没装 WPS 时，讲解照常进行且不尝试打开 WP
   await prompt('结束讲解')
 })
 
-test('原文朗读+成员：打开静默预读，提问只发问题走独立文档会话，结束扔会话', async () => {
+test('在 DSH 备过课的文档，问答和正式讲解仍沿用原会话与模型', async () => {
+  const owner = 'member-bailongma'
   presentationMembers = { enabled: true, members: [{ profile: {
-    assistantId: 'member-bailongma', displayName: '小会', enabled: true, capabilities: ['meeting', 'document'],
+    assistantId: owner, displayName: '小会', enabled: true, capabilities: ['meeting', 'document'],
   } }] }
-  docPreloadOk = true
+  pickedOpenPath = documentPath
+  const prepId = 'member-document-stable-for-workspace'
+  nativeOpenReceipt = async () => ({ status: 200, body: { ok: true, sessionId: prepId, opened: true } })
   await invoke('save-settings', { docSpeechMode: 'source' })
-  try {
-    const result = await invoke('doc-explain', documentPath, 0, true)
-    assert.equal(result.ok, true, result.error)
-    // 打开文档就后台静默预读：走独立文档会话通道，带文档路径与预读提示。
-    await until(() => docPreloads.length > 0, '打开文档触发静默预读')
-    assert.equal(docPreloads[0].assistantId, 'member-bailongma')
-    assert.ok(docPreloads[0].docKey.includes('讲解样本.txt'), '预读按文档路径建会话')
-    assert.ok(docPreloads[0].text.includes('收到'), '预读只要求回收到')
-    const docKey = docPreloads[0].docKey
-    // 照原文念稿不产生模型请求（预读走 companionRequest，不算 chat）。
-    finishSentence()
-    await until(() => narrator.requests.some(request => /^doc:/.test(request.utteranceId)), '第一段原文开口')
-    assert.equal(chats.length, 0, '念稿不调模型')
-    // 提问：只发问题、不重发原文，且带上同一条文档会话标识。
-    const asking = invoke('doc-ask', documentPath, 0, '为什么限制目录？')
-    const question = await chatAt(0)
-    assert.equal(question.assistantId, 'member-bailongma', '追问沿用讲解成员')
-    assert.equal(question.docKey, docKey, '提问与预读同一条独立文档会话')
-    assert.ok(question.text.includes('为什么限制目录？'), '问题本身要在')
-    assert.ok(!question.text.includes('该段原文：'), '预读成功后不再附该段原文')
-    assert.ok(!question.text.includes('整份文档全文'), '不重发全文')
-    await answer(question, '避免误读。')
-    assert.equal((await asking).ok, true)
-    // 结束讲解不再清会话绑定：scope 由 (成员, 工作区, 文档) 持久复用，用户培训保留。
-    await prompt('结束讲解')
-    await new Promise(resolve => setTimeout(resolve, 300))
-    assert.equal(docCloses.length, 0, '结束讲解不再扔会话绑定')
-    // 重开同一份文档：再预读一次喂进同一条会话，提问仍复用该会话（培训还在）。
-    const preloadsBefore = docPreloads.length
-    const chatsBefore = chats.length
-    const reopen = await invoke('doc-explain', documentPath, 0, true)
-    assert.equal(reopen.ok, true, reopen.error)
-    await until(() => docPreloads.length > preloadsBefore, '重开再次预读进同一条会话')
-    assert.equal(docPreloads[preloadsBefore].docKey, docKey, '预读仍按同一文档路径')
-    const asking2 = invoke('doc-ask', documentPath, 0, '培训过的名词是什么意思？')
-    const question2 = await chatAt(chatsBefore)
-    assert.equal(question2.docKey, docKey, '重开后提问仍复用同一条文档会话')
-    assert.ok(!question2.text.includes('该段原文：'), '复用会话后仍只发问题')
-    await answer(question2, '按培训口径解释。')
-    assert.equal((await asking2).ok, true)
-  } finally {
-    await invoke('save-settings', { docSpeechMode: 'ai' })
+  assert.equal((await invoke('doc-open-native')).ok, true)
+  assert.equal(chats.length, 0, '选择不调用模型')
+  const verified = await independentCommand('核验备课版本', 'document.verify', { path: documentPath, includeFingerprint: true })
+  assert.equal(verified.ok, true, verified.error)
+  const { fingerprint: preparedFingerprint } = verified.result as { fingerprint: string }
+  const model = { provider: 'models-two', model: 'second-model' }
+  docDialogReceipt = body => {
+    assert.equal(body.includeHistory, false, '正式讲解只查会话编号和状态，不接收宿主对话记录')
+    return { ok: true, scopeKey: defaultDocScope, sessionId: prepId, assistantId: owner,
+      prepared: true, preparedFingerprint, modelOverride: model, effectiveModel: model }
   }
+  presentationMembers.members.unshift({ profile: { assistantId: 'another-default', displayName: '另一成员', enabled: true, capabilities: ['meeting', 'document'] } })
+  const viewIds = new Set<string>()
+  for (let i = 0; i <= 2; i += 2) {
+    const result = await prompt('打开讲解样本.txt给我进行讲解', true)
+    assert.equal(result.ok, true, result.error)
+    assert.match(String(meetingPresentationDialogs.at(-1)?.detail), /models-two.*second-model/u)
+    viewIds.add(outline().sessionId)
+    assert.equal(outline().modelSessionId, prepId)
+    assert.equal(outline().prepDocumentCurrent, true)
+    assert.equal(outline().assistantId, owner)
+    assert.equal(Object.hasOwn(outline(), 'prepDialog'), false)
+    finishSentence()
+    const lecture = await chatAt(i)
+    assert.equal(lecture.docSessionId, prepId)
+    assert.match(lecture.text, /沿用当前备课对话/u, '已备课时，即使默认原文朗读，也沿用已商定的讲法')
+    assert.equal(lecture.docQuestion, null, '播报不冒充用户聊天')
+    await answer(lecture)
+    const asking = invoke('doc-ask', documentPath, 0, '培训过的名词是什么意思？')
+    const question = await chatAt(i + 1)
+    assert.equal(question.docKey, documentPath)
+    assert.equal(question.assistantId, owner)
+    assert.equal(question.bindingId, session.bindingId)
+    assert.equal(question.docSessionId, prepId)
+    assert.equal(question.docScope, defaultDocScope)
+    assert.equal(question.docQuestion, '培训过的名词是什么意思？')
+    assert.ok(question.text.includes(paragraphs[0]), '仍以当前段作答，不假设模型已经预读')
+    await answer(question, '按培训口径解释。')
+    assert.equal((await asking).ok, true)
+    await prompt('结束讲解')
+  }
+  assert.equal(viewIds.size, 2, '新开的阅读窗口不能替代模型会话编号')
+  assert.ok(sessionCommands.every(command => command.kind !== 'model'), '未改总助理会话的模型')
+  assert.equal(docPreloads.length, 0, '开讲和重开不会自动花一次模型调用去扫描项目')
+  assert.equal(docCloses.length, 0, '结束讲解不再扔会话绑定')
 })
 
-test('原文朗读+成员：预读失败时提问退回附原文，仍走独立文档会话', async () => {
-  presentationMembers = { enabled: true, members: [{ profile: {
-    assistantId: 'member-bailongma', displayName: '小会', enabled: true, capabilities: ['meeting', 'document'],
-  } }] }
-  docPreloadOk = false
-  await invoke('save-settings', { docSpeechMode: 'source' })
-  try {
-    const result = await invoke('doc-explain', documentPath, 0, true)
-    assert.equal(result.ok, true, result.error)
-    await until(() => docPreloads.length > 0, '预读发起')
-    finishSentence()
-    const asking = invoke('doc-ask', documentPath, 0, '为什么限制目录？')
-    const question = await chatAt(0)
-    assert.equal(question.docKey, docPreloads[0].docKey, '兜底也走独立文档会话')
-    assert.ok(question.text.includes(paragraphs[0]), '预读失败兜底附当前段原文')
-    await answer(question, '避免误读。')
-    assert.equal((await asking).ok, true)
-  } finally {
-    await invoke('save-settings', { docSpeechMode: 'ai' })
-  }
-})
 /**
  * 推进链是异步的（每次换段还要重新校验文档与授权），断言"下一段开口了"不能靠一次 nextTurn：
  * 这里用 setImmediate 轮询。刻意不用 setTimeout —— 表格用例要开假定时器快进 10 秒停留，
@@ -3220,6 +3749,140 @@ test('原文朗读模式：纯代码段（正文为空）也要念一句跳过�
   }
 })
 
+/** 带图的文档：第一段正文配一张本地图，第二段收尾。 */
+function writePictureDoc(name: string): string {
+  const file = path.join(authorized, name)
+  writeFileSync(path.join(authorized, '架构.png'), 'PNG')
+  writeFileSync(file, `## 架构\n\n系统分三层。\n\n![总体架构](架构.png)\n\n## 结尾\n\n${name}讲完了。\n`, 'utf8')
+  return file
+}
+const scriptOf = (index: number) => (outline().sections[index] as { script?: { state: string; text: string; edited: boolean } }).script
+
+/** 最近一次派发时捎给合成进程提前备料的句子。 */
+function preparedNext(): string[] {
+  const command = [...audioCommands].reverse().find(item => item.speak) as { speak: { next?: Array<{ b64: string }> } } | undefined
+  return (command?.speak.next ?? []).map(item => Buffer.from(item.b64, 'base64').toString('utf8'))
+}
+
+test('原文朗读模式：开场白和每一段播放时，下一段开头已经在合成；跳过空段，最后一段不再备', async () => {
+  const file = path.join(authorized, '连着讲.md')
+  writeFileSync(file, '第一段正文。\n\n## 图\n\n![架构](缺.png)\n\n## 结尾\n\n最后一段正文。\n', 'utf8')
+  await invoke('save-settings', { docSpeechMode: 'source' })
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    assert.ok(preparedNext().includes('第一段正文。'), '开场白还在念，第一段就该开始合成')
+    await until(() => scriptOf(1)?.state === 'unsupported', '备课结束')
+    const before = narrator.requests.length
+    finishSentence()
+    await until(() => narrator.requests.length > before, '第一段开口')
+    assert.deepEqual(preparedNext(), ['这段是图片，我跳过，请大家看屏幕自行看一下。'])
+    assert.equal(chats.length, 0)
+    const second = narrator.requests.length
+    finishSentence()
+    await until(() => narrator.requests.length > second, '第二段开口')
+    assert.deepEqual(preparedNext(), ['最后一段正文。'])
+    finishSentence()
+    await nextTurn()
+    mock.timers.tick(10_000)
+    await until(() => narrator.requests.at(-1)!.text === '最后一段正文。', '最后一段开口')
+    assert.deepEqual(preparedNext(), [])
+  } finally { mock.timers.reset(); await invoke('save-settings', { docSpeechMode: 'ai' }) }
+})
+test('幻灯片讲解：真正出声那一刻才亮出对应的块，对不上就不亮，停讲后撤掉', async () => {
+  const { default: JSZip } = await import('jszip')
+  const zip = new JSZip()
+  const block = (text: string, x: number, y: number, size = 1800): string =>
+    `<p:sp><p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="3048000" cy="685800"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:rPr sz="${size}"/><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
+  zip.file('ppt/slides/slide1.xml', `<p:sld><p:cSld><p:spTree>${block('提醒怎么工作', 0, 0, 3600)}${block('到点先发桌面通知', 0, 2743200)}${block('没有回应就继续催办', 6096000, 2743200)}</p:spTree></p:cSld></p:sld>`)
+  const file = path.join(authorized, '提醒.pptx')
+  writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
+  await invoke('save-settings', { docSpeechMode: 'source' })
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    officeView.focused.length = 0
+    deliver({ started: { id: playing!.id } })
+    assert.deepEqual(officeView.focused, [], '开场白不属于任何一页')
+    const before = narrator.requests.length
+    finishSentence()
+    await until(() => narrator.requests.length > before && playing !== null, '第一页开口')
+    assert.deepEqual(officeView.focused.filter(Boolean), [], '还没出声不亮')
+    const boxes: unknown[] = []
+    for (let i = 0; i < 6 && playing; i++) {
+      deliver({ started: { id: playing.id } })
+      boxes.push(officeView.focused.at(-1))
+      if (/催办/u.test(playingText())) break
+      finishSentence()
+      await nextTurn()
+    }
+    const last = boxes.at(-1) as { page: number; box: number[] }
+    assert.equal(last.page, 1)
+    assert.deepEqual(last.box.map(value => Math.round(value * 100) / 100), [0.5, 0.4, 0.25, 0.1])
+    assert.ok(boxes.length > 1 && boxes.every(Boolean), '每一句都对得上')
+    await prompt('结束讲解')
+    assert.equal(officeView.focused.at(-1), null)
+  } finally { await invoke('save-settings', { docSpeechMode: 'ai' }); rmSync(file, { force: true }) }
+})
+test('备课：开讲前把图写成讲稿，讲到时正文接讲稿，不说"我跳过"；画面确实发给了模型', async () => {
+  const file = writePictureDoc('备课样本.md')
+  docScriptReply = () => ({ ok: true, text: '从左往右看，入口在最左边。', covers: ['image'] })
+  await invoke('save-settings', { docSpeechMode: 'source' })
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    await until(() => scriptOf(0)?.state === 'ready', '开场白没念完，讲稿已备好')
+    assert.equal(docScriptRequests.length, 1, '只有带图的段需要备课')
+    assert.equal(docScriptRequests[0]!.images.length, 1)
+    const before = narrator.requests.length
+    finishSentence()
+    await until(() => narrator.requests.length > before, '第一段开口')
+    assert.equal(narrator.requests.at(-1)!.text, '系统分三层。\n从左往右看，入口在最左边。')
+    assert.equal(chats.length, 0, '备课不走聊天会话')
+  } finally { await invoke('save-settings', { docSpeechMode: 'ai' }) }
+})
+
+test('备课：模型看不了图时按原来的来，请大家自己看屏幕', async () => {
+  const file = writePictureDoc('看不了图.md')
+  await invoke('save-settings', { docSpeechMode: 'source' })
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    await until(() => scriptOf(0)?.state === 'unsupported', '备课得知模型看不了图')
+    const before = narrator.requests.length
+    finishSentence()
+    await until(() => narrator.requests.length > before, '第一段开口')
+    assert.equal(narrator.requests.at(-1)!.text, '系统分三层。\n这段是图片，我跳过，请大家看屏幕自行看一下。')
+  } finally { await invoke('save-settings', { docSpeechMode: 'ai' }) }
+})
+
+test('备课：面板上改过的讲稿就是讲出来的那份', async () => {
+  const file = writePictureDoc('改稿样本.md')
+  docScriptReply = () => ({ ok: true, text: '模型写的。', covers: ['image'] })
+  await invoke('save-settings', { docSpeechMode: 'source' })
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, true, '讲解助理')).ok, true)
+    await until(() => scriptOf(0)?.state === 'ready', '讲稿已备好')
+    assert.equal((await invoke('doc-script-save', 0, '我自己改的。')).ok, true)
+    assert.equal(scriptOf(0)?.edited, true)
+    assert.equal((await invoke('doc-script-save', 99, '越界')).ok, false)
+    const before = narrator.requests.length
+    finishSentence()
+    await until(() => narrator.requests.length > before, '第一段开口')
+    assert.equal(narrator.requests.at(-1)!.text, '系统分三层。\n我自己改的。')
+  } finally { await invoke('save-settings', { docSpeechMode: 'ai' }) }
+})
+
+test('备课：不出声只打开文档时不自动花模型调用，点"先备课"才写', async () => {
+  const file = writePictureDoc('先备课.md')
+  docScriptReply = () => ({ ok: true, text: '讲图。', covers: ['image'] })
+  await invoke('save-settings', { docSpeechMode: 'source' })
+  try {
+    assert.equal((await invoke('doc-explain', file, 0, false)).ok, true)
+    await nextTurn()
+    assert.equal(docScriptRequests.length, 0)
+    assert.equal((await invoke('doc-script-prepare')).ok, true)
+    await until(() => scriptOf(0)?.state === 'ready', '讲稿已备好')
+  } finally { await invoke('save-settings', { docSpeechMode: 'ai' }) }
+})
+
 test('回答结束后明确说「继续」：立刻续讲，且这句话不发给模型', async () => {
   await answer(await startExplanation())
   assert.equal(finishSentence(), '先说明授权范围。')
@@ -3235,7 +3898,7 @@ test('回答结束后明确说「继续」：立刻续讲，且这句话不发�
   assert.equal(finishSentence(), '只读是为了避免误改原始资料。')
   assertQaWaiting('只读是为了避免误改原始资料。')
 
-  // 回答结束后没有自动倒计时；明确说"继续"才立刻续讲。
+  // 等待窗口里明确说"继续"可立刻续讲。
   const chatsBefore = chats.length
   const reply = await prompt('继续', true)
   assert.equal(reply.ok, true)

@@ -353,3 +353,5 @@
   line-height: 1.5;
   color: var(--task-idle);
 }
+
+.doc-script-input { width: 100%; box-sizing: border-box; resize: vertical; line-height: 1.6; }

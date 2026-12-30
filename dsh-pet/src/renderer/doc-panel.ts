@@ -85,7 +85,7 @@ export const DEFAULT_DOC_SPEECH_MODE: DocSpeechMode = 'source'
 export const DOC_SPEECH_SWITCH_HINT = '切换后从下一段生效，正在播的这一段不会被打断。'
 
 /** 原文朗读遇到非正文块时的行为说明：不解释清楚，用户会以为它跳过了一段。 */
-export const DOC_SPEECH_CODE_HINT = '原文朗读会把表格照念（格子之间稍作停顿，不念竖线等格式符号）；遇到代码、公式不逐行念，会提示一句并停 10 秒，方便大家看屏幕。'
+export const DOC_SPEECH_CODE_HINT = '原文朗读会把表格照念（格子之间稍作停顿，不念竖线等格式符号）；图片和代码会提前写好讲稿再讲，不逐行念；当前模型看不了图片时，会提示一句并停 10 秒，方便大家看屏幕。'
 
 /**
  * 两个选项的文案。
@@ -100,7 +100,7 @@ export function docSpeechOptions(): readonly DocSpeechOption[] {
     {
       value: 'source',
       label: '原文朗读（推荐）',
-      detail: '按文档原文逐段朗读，屏幕同步翻页。解释和补充只在你提问时产生，接近真人开会。',
+      detail: '未备课的文档按原文朗读，屏幕同步翻页。已备课的文档用原备课对话生成讲解。',
     },
     {
       value: 'ai',
@@ -108,6 +108,17 @@ export function docSpeechOptions(): readonly DocSpeechOption[] {
       detail: '每段由模型生成解释与补充再朗读。更慢、更费，但每段都有解读。',
     },
   ]
+}
+
+/** 讲稿状态的说法。`unsupported` 必须点明是模型看不了图：用户换个模型就能解决。 */
+export function scriptLabel(state: 'idle' | 'pending' | 'ready' | 'unsupported' | 'failed', edited = false): string {
+  switch (state) {
+    case 'ready': return edited ? '讲稿已改' : '讲稿写好了'
+    case 'pending': return '正在写讲稿'
+    case 'unsupported': return '当前模型看不了图片，讲到这里会请大家自己看'
+    case 'failed': return '讲稿没写成，讲到这里会请大家自己看'
+    case 'idle': return '还没备课'
+  }
 }
 
 /** 存量设置与脏数据一律落到默认值：界面上永远只有一个确定的选择。 */

@@ -67,6 +67,7 @@ class FakeWindow {
   async loadFile(file: string) { (this.webContents.mainFrame as { url: string }).url = pathToFileURL(file).href }
   isDestroyed() { return this.destroyed }
   isVisible() { return this.visible }
+  isMinimized() { return false }
   getBounds() { return { x: 1920, y: 0, width: 1200, height: 800 } }
   show() { this.visible = true }
   showInactive() { this.visible = true }
@@ -278,6 +279,7 @@ test('控制器：只按播放回执推进；新段开始时复核文件，变�
   assert.ok(opened.kind === 'opened')
   const fp = opened.doc.fingerprint
   assert.deepEqual(await controller.present({ path: file, fingerprint: fp, sessionId: 'talk', startSection: 0 }), { ok: true, textLayer: true, pageCount: 3 })
+  assert.equal(controller.setQa({ sessionId: 'talk', visible: true }), false, '外部视图不承接主阅读窗问答')
   assert.deepEqual(target.calls, ['show', 'goto:1'])
   assert.equal(target.gotos[0].highlight, false)
 
@@ -295,6 +297,7 @@ test('控制器：只按播放回执推进；新段开始时复核文件，变�
   assert.deepEqual(target.calls.slice(2), ['goto:1'])
 
   // 第二段真的开始播之前，文件被改了：复核发现变化，停止并作废数据访问。
+  await controller.recheck() // 先等第一段的授权复核结束，不与第二段的改写竞赛。
   await writeFile(file, syntheticPdf(['Edited']))
   deliver({ started: { id: id(1, 0) } })
   assert.deepEqual(target.calls.slice(3), ['goto:2'])
@@ -451,4 +454,49 @@ test('控制器：撤销授权后 recheck 立即停止；视图起不来时讲�
   const result = await other.present({ path: file, sessionId: 'talk' })
   assert.ok(!result.ok && result.problem.code === 'view-failed')
   assert.equal(other.state.mode, 'idle')
+})
+
+test('PDF 问答桥绑定 presenter 会话、窗口主框架与阅读令牌，作废后不再接收动作', async (t) => {
+  const { file, library } = await fixture(t)
+  const actions: unknown[][] = []
+  const controller = createDocViewController({ library, subscribePlayback: () => () => {}, onHostEvent: () => {},
+    windowOptions: { onQaAction: (...args) => { actions.push(args); return { ok: true } } } })
+  controller.registerIpc()
+  t.after(() => controller.dispose())
+  assert.ok((await controller.present({ path: file, sessionId: 'one' })).ok)
+  const win = windows.at(-1)!
+  const event = win.event()
+  const invoke = handlers.get(DOC_VIEW_CHANNELS.qaAction)!
+  const session = () => handlers.get(DOC_VIEW_CHANNELS.session)!(event) as DocViewDescriptor
+  const token = session().token
+  assert.ok(token)
+  assert.equal(session().qa, null)
+  const qa = { sessionId: 'one', visible: true, turnId: 'turn-one', question: '问题', answer: '回答。' }
+  assert.equal(controller.setQa({ ...qa, sessionId: 'others' }), false)
+  assert.equal(controller.setQa(qa), true)
+  assert.deepEqual(session().qa, qa)
+  assert.deepEqual(win.sent.at(-1), { channel: DOC_VIEW_CHANNELS.command, payload: { type: 'qa', token, state: qa } })
+
+  const foreign = new FakeWindow({}).event()
+  const subframe = win.event({ ...event.senderFrame })
+  for (const args of [[foreign, token, 'show', 'one'], [subframe, token, 'send', 'one', '问题'],
+    [event, 'wrong', 'send', 'one', '问题'], [event, token, 'send', 'others', '问题'], [event, token, 'read', 'one']]) {
+    assert.equal((await invoke(...args) as { ok: boolean }).ok, false)
+  }
+  assert.deepEqual(await invoke(event, token, 'send', 'one', '  合法的追问？  '), { ok: true })
+  assert.deepEqual(actions, [['send', 'one', '合法的追问？']])
+
+  assert.ok((await controller.present({ path: file, sessionId: 'two' })).ok)
+  assert.equal(session().qa, null)
+  assert.equal(controller.setQa(qa), false)
+  assert.equal(controller.setQa({ ...qa, sessionId: 'two' }), true)
+  const nextToken = session().token
+  assert.notEqual(nextToken, token)
+  assert.equal((await invoke(event, token, 'show', 'two') as { ok: boolean }).ok, false)
+  controller.revoked()
+  assert.equal(session().qa, null)
+  assert.equal(controller.setQa({ ...qa, sessionId: 'two' }), false)
+  assert.equal((await invoke(event, nextToken, 'show', 'two') as { ok: boolean }).ok, false)
+  controller.dispose()
+  assert.equal(handlers.has(DOC_VIEW_CHANNELS.qaAction), false)
 })

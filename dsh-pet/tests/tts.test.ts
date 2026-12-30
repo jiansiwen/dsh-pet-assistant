@@ -457,3 +457,55 @@ describe('收尾', () => {
     assert.deepEqual(h.speaking, [true, false], '句与句之间的交接不该让界面闪一下')
   })
 })
+
+describe('换段不干等：提前合成下一段的开头', () => {
+  type Next = Array<{ id: string; text: string; voice?: string }>
+  function run(options: ConstructorParameters<typeof Narrator>[2], text: string, extra = {}) {
+    const transport = new FakeTransport()
+    let deliver!: (event: TtsWorkerEvent) => void
+    const errors: string[] = []
+    const narrator = new Narrator(opened => { deliver = opened; return transport }, { onError: reason => errors.push(reason) }, options)
+    narrator.speak({ utteranceId: 'doc:0', text, ...extra })
+    deliver({ ready: true })
+    const nextOf = (): Next => {
+      const { speak } = JSON.parse(transport.lines.at(-1)!) as { speak: { next?: Array<{ id: string; b64: string; api?: { voice?: string } }> } }
+      return (speak.next ?? []).map(item => ({ id: item.id, text: Buffer.from(item.b64, 'base64').toString('utf8'), ...(item.api ? { voice: item.api.voice } : {}) }))
+    }
+    return { narrator, transport, deliver, errors, nextOf }
+  }
+
+  test('队列够长时先备自己的，见底了用下一段补满，最多三句', () => {
+    const upcoming = () => ({ utteranceId: 'doc:1', text: '甲。乙。丙。丁。' })
+    const h = run({ upcoming }, '一。二。三。四。五。')
+    assert.deepEqual(h.nextOf().map(item => item.text), ['二。', '三。', '四。'])
+    for (const id of ['doc:0#0', 'doc:0#1', 'doc:0#2']) h.deliver({ finished: { id } })
+    assert.deepEqual(h.nextOf(), [{ id: 'doc:0#4', text: '五。' }, { id: 'doc:1#0', text: '甲。' }, { id: 'doc:1#1', text: '乙。' }])
+    h.deliver({ finished: { id: 'doc:0#3' } })
+    assert.deepEqual(h.nextOf().map(item => item.text), ['甲。', '乙。', '丙。'])
+  })
+
+  test('只是备料：不排队、不出声，念完这段就如实报停', () => {
+    const h = run({ upcoming: () => ({ utteranceId: 'doc:1', text: '甲。' }) }, '一。')
+    h.deliver({ finished: { id: 'doc:0#0' } })
+    assert.equal(h.narrator.isSpeaking(), false)
+    assert.deepEqual(h.transport.speaks.map(item => item.text), ['一。'])
+  })
+
+  test('续讲从半路开始时，备的也是没讲过的那句', () => {
+    const h = run({ upcoming: () => ({ utteranceId: 'doc:1', text: '甲。乙。丙。', fromIndex: 1 }) }, '一。')
+    assert.deepEqual(h.nextOf().map(item => item.id), ['doc:1#1', 'doc:1#2'])
+  })
+
+  test('下一段换了人讲：各用各的嗓子合成', () => {
+    const base = { id: 'x', kind: 'tts' as const, name: 'mimo', endpoint: 'https://e.com', model: 'mimo-v2.5-tts', voice: '默认', voiceDesign: '', apiKey: 'k', provider: 'mimo' as const }
+    const h = run({ ttsApi: () => base, upcoming: () => ({ utteranceId: 'doc:1', text: '甲。', voice: '冰糖' }) }, '一。')
+    assert.equal((JSON.parse(h.transport.lines.at(-1)!) as { speak: { api: { voice: string } } }).speak.api.voice, '默认')
+    assert.equal(h.nextOf()[0]!.voice, '冰糖')
+  })
+
+  test('备料出错不连累正在念的这句', () => {
+    const h = run({ upcoming: () => { throw new Error('坏了') } }, '一。')
+    assert.deepEqual(h.transport.speaks.map(item => item.text), ['一。'])
+    assert.deepEqual(h.errors, [])
+  })
+})

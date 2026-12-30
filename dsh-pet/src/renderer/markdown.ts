@@ -46,6 +46,9 @@ export function renderInline(raw: string): string {
       return `<code>${escapeHtml(part.slice(1, -1))}</code>`
     }
     let html = escapeHtml(part)
+    // 图片先占位，不直接给 src：路径由主进程核过授权后再把画面填进来（见 OfficeViewer）。
+    html = html.replace(/!\[([^\]\n]*)\]\(\s*(?:&lt;)?([^)\s]+?)(?:&gt;)?(?:\s+[^)]*)?\)/gu,
+      (_whole, alt: string, src: string) => `<img class="md-image" alt="${alt}" data-md-src="${src}" />`)
     // 链接：[文字](https://…)。非 http(s) 时把整段原文留下，不生成 <a>。
     html = html.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/gu, (whole, label: string, href: string) => {
       const url = safeUrl(href.replace(/&amp;/gu, '&'))
@@ -82,7 +85,8 @@ function alignOf(cell: string): string | null {
  * 渲染整段 Markdown。返回值是 HTML 字符串（已全量转义），直接 `innerHTML` 到容器里。
  *
  * 支持：ATX 标题、围栏代码块、引用、有序/无序列表（缩进一层嵌套）、表格、分隔线、段落。
- * 不支持（也刻意不支持）：原始 HTML、脚注、数学、图片外链 —— 文档不可信。
+ * 图片只输出占位，由调用方按授权填入本地画面；网络图片一律不取。
+ * 不支持（也刻意不支持）：原始 HTML、脚注、数学 —— 文档不可信。
  */
 export function renderMarkdown(source: string): string {
   const lines = source.replace(/\r\n?/gu, '\n').split('\n')

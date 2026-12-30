@@ -8,21 +8,21 @@ body {
 }
 .dv-root { display: flex; flex-direction: column; height: 100%; }
 .dv-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px;
   padding: 8px 12px; background: #fff; border-bottom: 1px solid #d5dbe1;
 }
 .dv-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.dv-nav { display: flex; align-items: center; gap: 6px; flex: none; }
-.dv-nav button {
+.dv-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dv-nav > button {
   width: 28px; height: 28px; border: 1px solid #c4cdd5; border-radius: 6px; background: #f8f9fa;
   font-size: 16px; cursor: pointer;
 }
-.dv-nav button:disabled { opacity: 0.4; cursor: default; }
+.dv-nav > button:disabled { opacity: 0.4; cursor: default; }
 .dv-page-input { width: 48px; height: 28px; text-align: center; border: 1px solid #c4cdd5; border-radius: 6px; }
 .dv-page-total { color: #52606d; }
 .dv-meta {
   display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 6px 12px;
-  background: #f8f9fa; border-bottom: 1px solid #e1e5ea; color: #52606d; font-size: 12px;
+  background: #f8f9fa; border-bottom: 1px solid #e1e5ea; color: #52606d; font-size: 12px; overflow-wrap: anywhere;
 }
 .dv-warn { color: #b44d12; }
 .dv-note { color: #3e6b48; }
@@ -39,14 +39,17 @@ body {
 }
 .dv-failure { margin: 12px; padding: 12px; border-radius: 8px; background: #fdecec; color: #9b1c1c; }
 .dv-loading { margin: 12px; color: #52606d; }
-.dv-stage { flex: 1; overflow: auto; padding: 12px 12px 28px; }
+.dv-stage {
+  flex: 1; min-height: 0; overflow: auto; overflow-anchor: none;
+  scrollbar-gutter: stable; padding: 12px 12px 28px;
+}
 /*
  * 连续滚动：所有页按顺序纵向排开，页与页之间只留一点缝（像 WPS 的 PDF 阅读）。
  * 每一页的高度在加载时已按真实页面尺寸量好，渲染前后不会跳。
  */
 .dv-pages { display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .dv-sheet { position: relative; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2); overflow: hidden; }
-.dv-sheet canvas { display: block; }
+.dv-sheet canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 /* 还没轮到渲染的页先占住位置，滚动条长度因此从一开始就是准的。 */
 .dv-sheet-placeholder {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;

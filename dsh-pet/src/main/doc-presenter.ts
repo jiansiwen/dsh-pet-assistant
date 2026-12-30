@@ -735,6 +735,7 @@ export interface DocViewDescriptor {
   readonly problem: DocViewProblem | null
   readonly lastGoto: { readonly anchor: DocAnchor; readonly highlight: boolean } | null
   readonly lastStatus: PresenterStatus | null
+  readonly qa?: import('../shared/presentation-qa.ts').PresentationQa | null
 }
 
 export type DocViewGrant =

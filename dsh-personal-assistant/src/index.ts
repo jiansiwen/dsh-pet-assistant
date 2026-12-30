@@ -88,11 +88,13 @@ import { registerMeetingPresentationTools } from './meeting-presentation-tools.t
 import { createWeComAdapter, readWeComConfig, weComFiles } from './wecom.ts'
 import { AssistantSettings } from './assistant-settings.ts'
 import { configureChannelAgent } from './channel-agent-settings.ts'
-import { MemberRuntime } from './member-runtime.ts'
+import { isDocumentSessionId, MemberRuntime } from './member-runtime.ts'
 import { MemberMemory } from './member-memory.ts'
 import { MemberAssistant } from './member-assistant.ts'
+import { writeDocScript } from './doc-script.ts'
 import { MinutesSessionService } from './minutes-session.ts'
 import { MemberManagement } from './member-management.ts'
+import { createNativeSessionNavigation } from './native-session-navigation.ts'
 import { mailTopicKey, MUTE_MAIL } from './member-feedback.ts'
 import { MailWatcher, mailWatchAccountKey, readMailImapConfig, readUnreadMail } from './mail-watch.ts'
 import { registerComputerTools } from './computer.ts'
@@ -1198,9 +1200,7 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     },
   })
   /*
-   * 成员/文档会话共用的工作区解析器。bridge 构造时成员运行时还没建，先用进程目录兜底；
-   * bridge 建好后立刻换成完整解析（绑定会话 cwd > header cwd > 进程 cwd）。
-   * 文档会话 scope 要把 cwd 进键，必须与成员会话实际落的工作区同一口径。
+   * 普通成员会话的工作区解析器。文档续聊另以精确绑定的 DSH 会话核验工作区，不退回进程目录。
    */
   let memberCwd: () => string | undefined = () => process.cwd()
   const recordOwnerRule = (assistantId: string | null, sessionId: string, messageId: string, text: string): boolean => {
@@ -1215,7 +1215,6 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     activityState: () => ({ active: tracker.active, capturing: tracker.capturing, titles: tracker.captureTitles }),
     logger,
     sessionHost,
-    cwd: () => memberCwd(),
     onMemberOwnerText: (assistantId, sessionId, requestId, text) => {
       const profile = teamStore.directory.get(assistantId)
       if (profile?.kind === 'expert') recordOwnerRule(assistantId, sessionId, requestId, text)
@@ -1283,7 +1282,7 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
   })
   const memberRuntime = new MemberRuntime({
     ctx: ctx as never,
-  /* 成员会话挂到总助理当前的工作目录下：与文档会话 scope 共用同一个解析器。 */
+  /* 普通成员会话挂到总助理工作目录下。 */
   cwd: () => memberCwd(),
   directory: teamStore.directory, defaultModel: () => resolveDefaultModel(home),
     log,
@@ -1372,7 +1371,12 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     const owner = teamStore.directory.sessionOwner(id)
     if (!owner) return
     try {
-      await memberRuntime.adoptSession(owner, agent)
+      if (isDocumentSessionId(id)) {
+        const parent = (bridge.sessionAgent() as import('@deepseek-ai/dsh-agent').Agent | null) ?? undefined
+        await memberRuntime.adoptDocumentSession(owner, agent, parent)
+      } else {
+        await memberRuntime.adoptSession(owner, agent)
+      }
     } catch (cause) {
       log(`[member] 会话 ${id} 接管失败，本轮将如实报错：${cause instanceof Error ? cause.message : String(cause)}`)
     }
@@ -1383,6 +1387,9 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
   // 接管失败的成员会话不允许以总助理身份代跑：如实报错，不静默降级。
   ;(ctx as unknown as import('@deepseek-ai/cordis').Context).on('agent/pre-step', async ({ agent }, next) => {
     const id = String(agent.id)
+    if (isDocumentSessionId(id) && !memberRuntime.ownsAgent(agent)) {
+      throw new Error('文档授权或工作区绑定未核验。请在桌宠重新打开原文档的备课对话。')
+    }
     if (id.startsWith('member-') && !memberRuntime.ownsAgent(agent) && teamStore.directory.sessionOwner(id)) {
       throw new Error(`这是独立成员会话，本轮未能装上成员配置（接管失败），未跑模型；请重开该会话或从桌宠派活。会话：${id}`)
     }
@@ -1869,10 +1876,15 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     enableTeamMode()
     log(`team runtime mounted (profile: ${config.teamEnabled}, flag: ${teamFlagOn()})`)
   }
+  const nativeNavigation = createNativeSessionNavigation(ctx)
   const memberManagement = new MemberManagement({
     directory: teamStore.directory, runtime: memberRuntime, memories: memberMemories,
     ownerMemories: memories,
-    cwd: () => memberCwd(),
+    documentParent: () => (bridge.sessionAgent() as import('@deepseek-ai/dsh-agent').Agent | null) ?? undefined,
+    get openNativeDocumentView() {
+      return nativeNavigation.ready() ? (sessionId: string, bindingId: string) =>
+        nativeNavigation.open(sessionId, () => bridge.currentDesktopBinding() === bindingId) : undefined
+    },
     /*
      * 记忆共享开关的数据面：只列**已确认的全局记忆**。
      * 候选、项目范围、冲突态不进列表 —— 列表里出现开关，用户就会以为点了能共享，
@@ -1987,6 +1999,7 @@ export async function apply(ctx: PluginContext, config: ConfigType): Promise<voi
     },
     defaultModel: () => resolveDefaultModel(home), changed: () => bridge.notifyApprovalSnapshot(),
     activeTasks: id => teamStore.activeTaskCount(id), assistant: memberAssistant, minutesSession,
+    docScript: (model, input) => writeDocScript(ctx as never, model, input),
     notes: quickNotes,
     mailNoticeAttention: () => {
       const mail = readMailImapConfig(home)

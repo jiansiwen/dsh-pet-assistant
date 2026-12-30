@@ -11,7 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentActivation, SubagentResult } from '@deepseek-ai/dsh-subagent'
-import type { MemberRuntime, MemberActivation } from './member-runtime.ts'
+import type { DocProgressSink, DocumentTurn, MemberRuntime, MemberActivation } from './member-runtime.ts'
 import type { MemberProfile } from './member-contract.ts'
 import {
   CHILD_LOCAL_TOOLS, PATH_TARGET_TOOLS, READ_ONLY_ALLOW_TOOLS, canonicalRoot, installApprovalGate,
@@ -31,6 +31,8 @@ import {
   type TeamStore,
   TERMINAL_TASK_STATUSES,
 } from './team-domain.ts'
+
+export const DOCUMENT_TASK_ORIGIN = 'desktop-document'
 
 export interface TeamLogger {
   info(message: string, meta?: unknown): void
@@ -643,7 +645,7 @@ export class TeamService {
    * 执行一个任务：检查依赖与并发额度，以修订号占用，委派给成员，等运行结果，再按产物验收。
    * @returns 任务终态与专家报告；额度不足或依赖未就绪时返回排队中的任务。
    */
-  async runTask(taskId: string, parentAgent: Agent, signal: AbortSignal, docScope?: string): Promise<TaskOutcome | null> {
+  async runTask(taskId: string, parentAgent: Agent, signal: AbortSignal, document?: DocumentTurn, onDocProgress?: DocProgressSink): Promise<TaskOutcome | null> {
     if (this.disposed) throw new Error('团队服务已经停止')
     if (!this.recovered) this.recoverInterruptedTasks()
     const task = this.getTask(taskId)
@@ -653,6 +655,8 @@ export class TeamService {
       return { task, report: null, stopReason: task.status, diagnostic: '任务已开始或已结算，不会重复执行' }
     }
     const refuse = (status: TaskStatus, stopReason: string, diagnostic: string): TaskOutcome => this.store.transaction(() => {
+      // 文档授权只对这次桌面请求成立；忙时不留一条能被普通任务调度器补跑的消息。
+      if (status === 'queued' && document) { status = 'failed'; diagnostic += '；文档请求未排队，请在文档面板重新发送' }
       const updated = this.setStatus(task, status) ?? task
       const member = this.store.getMember(task.ownerId)
       // 桥接调用方不读取返回值；未启动也必须生成可见回复，不能静默留在等待中。
@@ -661,14 +665,18 @@ export class TeamService {
         text: diagnostic, diagnostic, stopReason, artifacts: [], blockers: [], needsApproval: [] }, { taskId, assistantId: task.ownerId })
       return { task: updated, report: null, stopReason, diagnostic }
     })
+    if ((task.originChannel === DOCUMENT_TASK_ORIGIN) !== (document !== undefined)) {
+      return refuse('failed', 'document-scope-unavailable', '缺少本次桌面文档授权，请从文档面板重新发送；没有交给普通成员会话')
+    }
     if (signal.aborted) return refuse('cancelled', 'aborted', '任务开始前已取消')
     if (this.paused) return refuse('queued', 'paused', PAUSED_DIAGNOSTIC)
     if (task.deadlineAt !== null && task.deadlineAt <= Date.now()) return refuse('failed', 'deadline-exceeded', '任务已超过截止时间，未启动')
     const member = this.store.getMember(task.ownerId)
     if (!member?.enabled) return refuse('failed', 'owner-unavailable', '任务成员不存在或已停用，不会替换成员')
     const managed = this.options.members
+    if (document && !managed) return refuse('failed', 'document-scope-unavailable', '文档会话服务未装配，未交付请求')
     if (!managed && task.budgetTokens !== 0) return refuse('blocked', 'budget-unsupported', BUDGET_REFUSAL)
-    if (managed?.busy(member.assistantId)) return refuse('queued', 'member-busy', '成员正在处理其他请求，任务保持排队')
+    if (managed?.busy(member.assistantId)) return refuse('queued', 'member-busy', document ? '讲解成员正在处理其他请求' : '成员正在处理其他请求，任务保持排队')
     const denied = [...this.options.denyExpertTools, ...member.toolPolicy.denyTools]
     // 持久成员路径只认已配置的能力门禁，任务范围和旧任务预算都不能扩大成员权限。
     const sideEffect = !managed && task.toolScope === 'side-effect' && member.toolPolicy.mode === 'side-effect'
@@ -711,7 +719,7 @@ export class TeamService {
     let stopDelta: () => void = () => undefined
     try {
       if (managed) {
-        const started = await this.startChild(member, claimed, parentAgent, runSignal, runId, null, docScope)
+        const started = await this.startChild(member, claimed, parentAgent, runSignal, runId, null, document, onDocProgress)
         live.run = started.activation
         live.child = started.child
       } else if (plan) {
@@ -747,7 +755,7 @@ export class TeamService {
       this.store.attachChildSession(runId, String(live.run.childId))
       const memberRun = managed ? live.run as MemberActivation : undefined
       stopDelta = watchReplyDeltas(
-        () => memberRun?.replyEvents ?? (live.child ? childEvents(live.child) : undefined),
+        () => memberRun?.documentCurrent?.() === false ? undefined : memberRun?.replyEvents ?? (live.child ? childEvents(live.child) : undefined),
         (text) => this.store.appendEvent('reply/delta', {
           requestId: claimed.originRequestId, taskId, assistantId: member.assistantId,
           displayName: member.displayName, skinId: member.skinId, text,
@@ -758,6 +766,11 @@ export class TeamService {
       runSignal.throwIfAborted()
       // 先停增量再结算：否则最后一拍可能落到 reply/done 之后，气泡先定稿、又冒出半个尾巴。
       stopDelta()
+      // 回复一到用户就能继续追问；先完成写句柄释放和持久化，再对桌面发文档回复。
+      if (document) {
+        await live.run.dispose(); runSignal.throwIfAborted()
+        if (memberRun?.documentCurrent?.() === false) throw new Error('桌面绑定或工作区已变化，未返回旧文档会话的回复')
+      }
       outcome = this.settle(taskId, runId, member, claimed, result, memberRun)
     } catch (error) {
       const stopReason = runSignal.aborted ? (controller.signal.aborted ? String(controller.signal.reason) : 'aborted')
@@ -809,10 +822,12 @@ export class TeamService {
     signal: AbortSignal,
     runId: string,
     plan: SideEffectPlan | null,
-    docScope?: string,
+    document?: DocumentTurn,
+    onDocProgress?: DocProgressSink,
   ): Promise<{ activation: SubagentActivation; child: Agent | undefined }> {
-    if (this.options.members) return this.options.members.start(member.assistantId, this.buildPrompt(member, task, null), signal, task.taskId,
-      task.originChannel === 'wecom' ? 'wecom' : 'desktop', docScope, parentAgent)
+    if (this.options.members) return this.options.members.start(member.assistantId,
+      document ? [{ type: 'text', text: task.goal }] : this.buildPrompt(member, task, null), signal, task.taskId,
+      task.originChannel === 'wecom' ? 'wecom' : 'desktop', document, parentAgent, onDocProgress)
     const activation = await this.ctx.subagents.startActivation({
       provider: this.options.provider,
       label: runId,
@@ -994,8 +1009,10 @@ export class TeamService {
         { taskId, assistantId: member.assistantId })
       for (const artifact of artifacts) this.store.appendEvent('task/artifact', { taskId, artifact }, { taskId, assistantId: member.assistantId })
       const ledger = ledgerLine(operations)
-      this.recentReports.push({ at: Date.now(), member: member.displayName, text: summary.slice(0, 1200) })
-      if (this.recentReports.length > 5) this.recentReports.shift()
+      if (task.originChannel !== DOCUMENT_TASK_ORIGIN) {
+        this.recentReports.push({ at: Date.now(), member: member.displayName, text: summary.slice(0, 1200) })
+        if (this.recentReports.length > 5) this.recentReports.shift()
+      }
       this.store.appendEvent('reply/done', {
         requestId: updated.originRequestId, taskId, assistantId: member.assistantId, displayName: member.displayName,
         skinId: member.skinId, status, text: ledger ? `${ledger}\n${summary}` : summary, diagnostic,

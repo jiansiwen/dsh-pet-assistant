@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dispatchPresentationQa, type PresentationQa, type PresentationQaActionHandler, type PresentationQaCommand } from '../shared/presentation-qa.ts'
 import { splitIntoSegments } from './speech.ts'
 import { isPdfName, MAX_DOC_BYTES, type DocumentLibrary, type OpenResult, type SnapshotResult } from './document.ts'
 import {
@@ -51,8 +52,10 @@ export const DOC_VIEW_CHANNELS = {
   page: 'doc-view-page',
   resource: 'doc-view-resource',
   report: 'doc-view-report',
+  figure: 'doc-view-figure',
   sessionChanged: 'doc-view-session-changed',
   command: 'doc-view-command',
+  qaAction: 'doc-view-qa-action',
 } as const
 
 /** 阅读视图窗口用的内存分区：不落盘、不与舞台共用权限与网络拦截。 */
@@ -204,7 +207,13 @@ export interface PdfViewWindowOptions {
   readonly height?: number
   /** 演讲窗口显示或获得焦点后回调：主进程据此把桌宠舞台提到演讲窗口之上，避免遮挡助理形象。 */
   readonly onShown?: () => void
+  /** 渲染层画页时发现的配图（整页 JPEG），给备课用。 */
+  readonly onFigure?: (figure: { readonly fingerprint: string; readonly page: number; readonly jpeg: Uint8Array }) => void
+  readonly onQaAction?: PresentationQaActionHandler
 }
+
+/** 单页配图的上限；渲染层按 1280 宽压过，正常只有一两百 KB。 */
+const MAX_FIGURE_BYTES = 2_000_000
 
 interface SenderLike {
   readonly sender: { readonly id: number; readonly mainFrame: unknown }
@@ -243,6 +252,7 @@ export class PdfViewWindow implements DocViewTarget {
   private registeredId: number | null = null
   private session: DocViewTargetSession | null = null
   private token: string | null = null
+  private qa: PresentationQa | null = null
   private lastGoto: DocViewDescriptor['lastGoto'] = null
   private lastStatus: PresenterStatus | null = null
   private renderedPage: number | null = null
@@ -256,6 +266,8 @@ export class PdfViewWindow implements DocViewTarget {
   private readonly width: number
   private readonly height: number
   private readonly onShown?: () => void
+  private readonly onFigure?: PdfViewWindowOptions['onFigure']
+  private readonly onQaAction?: PresentationQaActionHandler
 
   constructor(library: Pick<DocumentLibrary, 'snapshot'>, options: PdfViewWindowOptions = {}) {
     this.grants = new DocViewGrants(library)
@@ -266,10 +278,13 @@ export class PdfViewWindow implements DocViewTarget {
     this.width = options.width ?? 820
     this.height = options.height ?? 980
     this.onShown = options.onShown
+    this.onFigure = options.onFigure
+    this.onQaAction = options.onQaAction
   }
 
   show(session: DocViewTargetSession): void {
     if (this.disposed) return
+    this.setQa(null)
     this.session = session
     this.lastGoto = null
     this.lastStatus = null
@@ -305,7 +320,23 @@ export class PdfViewWindow implements DocViewTarget {
     return this.win && !this.win.isDestroyed() ? this.win.getBounds() : null
   }
 
+  /** 只向同一个演讲计划投影问答，不认外部 WPS 或已作废的阅读令牌。 */
+  setQa(state: PresentationQa | null): boolean {
+    const token = this.token
+    const win = this.win
+    if (!win || win.isDestroyed() || token === null
+      || (state !== null && (!this.onQaAction || this.session?.plan?.sessionId !== state.sessionId))) return false
+    if (this.qa !== state) {
+      const opening = state?.visible && (!this.qa?.visible || this.qa.sessionId !== state.sessionId)
+      this.qa = state
+      this.send({ type: 'qa', token, state } satisfies PresentationQaCommand)
+      if (opening && (!win.isVisible() || win.isMinimized())) win.showInactive()
+    }
+    return true
+  }
+
   invalidate(reason: 'changed' | 'unauthorized'): void {
+    this.setQa(null)
     this.grants.revoke()
     this.token = null
     this.send({ type: 'invalidated', problem: problem(reason === 'changed' ? 'changed' : 'denied') })
@@ -320,6 +351,7 @@ export class PdfViewWindow implements DocViewTarget {
     this.grants.revoke()
     this.token = null
     this.session = null
+    this.qa = null
     const win = this.win
     this.win = null
     this.registeredId = null
@@ -339,7 +371,9 @@ export class PdfViewWindow implements DocViewTarget {
       ipcMain.removeHandler(DOC_VIEW_CHANNELS.bytes)
       ipcMain.removeHandler(DOC_VIEW_CHANNELS.page)
       ipcMain.removeHandler(DOC_VIEW_CHANNELS.resource)
+      ipcMain.removeHandler(DOC_VIEW_CHANNELS.qaAction)
       ipcMain.removeAllListeners(DOC_VIEW_CHANNELS.report)
+      ipcMain.removeAllListeners(DOC_VIEW_CHANNELS.figure)
       this.ipcRegistered = false
     }
   }
@@ -352,6 +386,10 @@ export class PdfViewWindow implements DocViewTarget {
       console.log('[dsh-pet] doc-view session request, allowed=', this.allowed(event))
       if (!this.allowed(event)) return null
       return this.descriptor()
+    })
+    ipcMain.handle(DOC_VIEW_CHANNELS.qaAction, (event, token: unknown, action: unknown, sessionId: unknown, text: unknown) => {
+      if (!this.allowed(event) || this.grants.session(token) === null) return { ok: false, error: problem('invalid-token').message }
+      return dispatchPresentationQa(this.onQaAction, this.qa, action, sessionId, text)
     })
     ipcMain.handle(DOC_VIEW_CHANNELS.bytes, async (event, token: unknown, fingerprint: unknown): Promise<DocViewBytes> => {
       console.log('[dsh-pet] doc-view bytes request')
@@ -372,6 +410,13 @@ export class PdfViewWindow implements DocViewTarget {
     ipcMain.handle(DOC_VIEW_CHANNELS.resource, async (event, token: unknown, kind: unknown, filename: unknown) => {
       if (!this.allowed(event) || this.grants.session(token) === null) return null
       return readPdfResource(kind, filename)
+    })
+    ipcMain.on(DOC_VIEW_CHANNELS.figure, (event, token: unknown, page: unknown, jpeg: unknown) => {
+      if (!this.allowed(event)) return
+      const session = this.grants.session(token)
+      if (session === null || typeof page !== 'number' || !session.plan.sections.some(item => item.page === page)
+        || !(jpeg instanceof Uint8Array) || jpeg.byteLength > MAX_FIGURE_BYTES || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return
+      this.onFigure?.({ fingerprint: session.fingerprint, page, jpeg })
     })
     ipcMain.on(DOC_VIEW_CHANNELS.report, (event, token: unknown, raw: unknown) => {
       if (!this.allowed(event)) return
@@ -405,6 +450,7 @@ export class PdfViewWindow implements DocViewTarget {
       problem: session.problem,
       lastGoto: this.lastGoto,
       lastStatus: this.lastStatus,
+      qa: this.qa,
     }
   }
 
@@ -473,6 +519,7 @@ export class PdfViewWindow implements DocViewTarget {
       this.grants.revoke()
       this.token = null
       this.session = null
+      this.qa = null
       if (!this.disposed) this.emit({ kind: 'closed' })
     })
     win.once('ready-to-show', () => {
@@ -548,6 +595,8 @@ export type PresentResult =
 export interface DocViewController {
   /** 打开/切换阅读视图到这份文档，并装上讲解计划。异常文件也会显示状态，返回 ok:false。 */
   present(input: PresentInput): Promise<PresentResult>
+  /** 只在本场讲解已绑定内置视图时接收。外部阅读器返回 false，由调用方决定回退。 */
+  setQa(state: PresentationQa | null): boolean
   /** 某段讲解文本已生成（尚未播放）。只用于细化锚点，绝不翻页。给了 sessionId 就必须与当前计划一致。 */
   explanation(section: number, text: string, sessionId?: string): void
   pause(): void
@@ -696,6 +745,8 @@ export function createDocViewController(deps: DocViewControllerDeps): DocViewCon
       dispatch({ type: 'plan', plan: built.plan })
       return { ok: true, textLayer: built.plan.textLayer, pageCount: built.plan.pageCount }
     },
+
+    setQa(qa) { return target instanceof PdfViewWindow && target.setQa(qa) },
 
     explanation(section, text, sessionId) {
       const plan = state.plan
